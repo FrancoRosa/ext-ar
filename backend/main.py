@@ -22,7 +22,10 @@ clients: set[asyncio.Queue[Frame]] = set()
 
 def encode_frame(f: Frame) -> bytes:
     """Binary message: uint32 BE header length, JSON header, JPEG bytes."""
-    header = json.dumps({"type": "frame", "seq": f.seq, "ts": f.ts, "wall": f.wall}).encode()
+    header = json.dumps({
+        "type": "frame", "seq": f.seq, "ts": f.ts, "wall": f.wall,
+        "pose": f.pose, "tracking": f.tracking, "imu_dt": f.imu_dt,
+    }).encode()
     return struct.pack(">I", len(header)) + header + f.jpeg
 
 

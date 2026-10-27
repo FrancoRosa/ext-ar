@@ -1,5 +1,5 @@
 // Connects to the backend, draws the video, and renders a Three.js scene on top of it with a
-// virtual camera that uses the real camera's intrinsics.
+// virtual camera that uses the real camera's intrinsics and the pose sent with each frame.
 
 import * as THREE from 'three';
 import GUI from 'lil-gui';
@@ -10,22 +10,48 @@ import { createScene } from './scene.js';
 const stage = document.getElementById('stage');
 const hud = document.getElementById('hud');
 
-const stats = { frames: 0, fps: 0, latency: 0, dropped: 0, lastSeq: -1 };
+const stats = { frames: 0, fps: 0, latency: 0, dropped: 0, lastSeq: -1, tracking: '-', imuDt: 0 };
 let intrinsics = null;
-
-const background = new VideoBackground(document.getElementById('video'), (header) => {
-  stats.frames++;
-  stats.latency = Date.now() - header.wall * 1000;
-  if (stats.lastSeq >= 0 && header.seq > stats.lastSeq + 1) stats.dropped += header.seq - stats.lastSeq - 1;
-  stats.lastSeq = header.seq;
-});
 
 const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gl'), alpha: true, antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setClearColor(0x000000, 0);
 
 const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.01, 100);
-const world = createScene();
+const world = createScene(camera);
+
+// --- pose: the backend's world has an arbitrary yaw, so "recenter" turns it to face -Z ---
+const rawPose = new THREE.Quaternion();
+const yawOffset = new THREE.Quaternion();
+let havePose = false;
+
+function recenter() {
+  const yaw = new THREE.Euler().setFromQuaternion(rawPose, 'YXZ').y;
+  yawOffset.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -yaw);
+  applyPose();
+}
+
+function applyPose() {
+  camera.quaternion.multiplyQuaternions(yawOffset, rawPose);
+}
+
+// Apply the pose that belongs to the frame being drawn, so video and 3D stay in sync.
+const background = new VideoBackground(document.getElementById('video'), (header) => {
+  stats.frames++;
+  stats.latency = Date.now() - header.wall * 1000;
+  if (stats.lastSeq >= 0 && header.seq > stats.lastSeq + 1) stats.dropped += header.seq - stats.lastSeq - 1;
+  stats.lastSeq = header.seq;
+  stats.tracking = header.tracking ?? '-';
+  stats.imuDt = header.imu_dt ?? 0;
+  if (header.pose && header.tracking !== 'lost') {
+    rawPose.fromArray(header.pose.q);
+    if (!havePose) {
+      havePose = true;
+      recenter();
+    }
+    applyPose();
+  }
+});
 
 // --- layout: keep the stage at the video's aspect ratio, as large as fits the window ---
 function layout() {
@@ -40,16 +66,21 @@ window.addEventListener('resize', layout);
 layout();
 
 // --- debug GUI ---
-const gui = new GUI({ title: 'test pattern' });
 const p = world.params;
-gui.add(p, 'distance', 0.1, 3, 0.005).name('distance (m)').onChange(world.placeBoard);
-gui.add(p, 'offsetX', -1, 1, 0.005).name('offset x (m)').onChange(world.placeBoard);
-gui.add(p, 'offsetY', -1, 1, 0.005).name('offset y (m)').onChange(world.placeBoard);
-gui.add(p, 'cols', 2, 20, 1).onChange(world.rebuildBoard);
-gui.add(p, 'rows', 2, 20, 1).onChange(world.rebuildBoard);
-gui.add(p, 'square', 0.005, 0.2, 0.001).name('square (m)').onChange(world.rebuildBoard);
-gui.add(p, 'opacity', 0, 1, 0.05).onChange(world.rebuildBoard);
-gui.add(p, 'showCube').name('cube');
+const gui = new GUI({ title: 'ext-ar' });
+gui.add(p, 'mode', ['world', 'calibration']).onChange(world.applyMode);
+gui.add({ recenter }, 'recenter').name('recenter (R)');
+gui.add(p, 'height', 0, 3, 0.01).name('camera height (m)').onChange(world.applyHeight);
+const cal = gui.addFolder('calibration board').close();
+cal.add(p, 'distance', 0.1, 3, 0.005).name('distance (m)').onChange(world.placeBoard);
+cal.add(p, 'offsetX', -1, 1, 0.005).name('offset x (m)').onChange(world.placeBoard);
+cal.add(p, 'offsetY', -1, 1, 0.005).name('offset y (m)').onChange(world.placeBoard);
+cal.add(p, 'cols', 2, 20, 1).onChange(world.rebuildBoard);
+cal.add(p, 'rows', 2, 20, 1).onChange(world.rebuildBoard);
+cal.add(p, 'square', 0.005, 0.2, 0.001).name('square (m)').onChange(world.rebuildBoard);
+cal.add(p, 'opacity', 0, 1, 0.05).onChange(world.rebuildBoard);
+cal.add(p, 'showCube').name('cube');
+window.addEventListener('keydown', (e) => { if (e.key === 'r' || e.key === 'R') recenter(); });
 
 // --- network ---
 function connect() {
@@ -89,10 +120,14 @@ setInterval(() => {
   stats.frames = 0;
   const k = intrinsics;
   const fov = k && fovDegrees(k);
+  const e = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
+  const deg = THREE.MathUtils.radToDeg;
   hud.textContent =
     `fps      ${stats.fps}\n` +
     `latency  ${stats.latency.toFixed(0)} ms\n` +
     `dropped  ${stats.dropped}\n` +
+    `tracking ${stats.tracking} (imu Δt ${(stats.imuDt * 1000).toFixed(1)} ms)\n` +
+    `yaw/pitch/roll ${deg(e.y).toFixed(1)}° ${deg(e.x).toFixed(1)}° ${deg(e.z).toFixed(1)}°\n` +
     (k ? `K        fx=${k.fx.toFixed(1)} fy=${k.fy.toFixed(1)} cx=${k.cx.toFixed(1)} cy=${k.cy.toFixed(1)}\n` +
          `FOV      ${fov.h.toFixed(1)}° x ${fov.v.toFixed(1)}°` : '');
 }, 1000);

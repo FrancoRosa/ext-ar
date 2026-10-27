@@ -101,9 +101,11 @@ dropped frames and the camera intrinsics.
 - **Done when:** a virtual grid placed at a known distance lines up with a printed
   checkerboard at that distance.
 
-### 3. Orientation tracking (3-DoF)
-- Stream IMU samples (rotation vector if the IMU supports it, otherwise accel + gyro fused
-  on the host with Madgwick).
+### 3. Orientation tracking (3-DoF) ✅
+- Stream the BNO086 game rotation vector (fused on the chip) and pair each frame with the
+  nearest IMU sample.
+- Check the quaternion convention with `tools/imu_convention.py`, a guided pan/tilt/roll
+  session that compares the rotation vector with the gyroscope and gravity.
 - Convert from the OAK/OpenCV frame (x right, y down, z forward) to the Three.js frame
   (x right, y up, z backward). Apply the IMU-to-camera extrinsics.
 - **Done when:** a virtual cube stays in place while the camera rotates. It will still
@@ -203,6 +205,11 @@ Notes:
 - The color lens distortion is roughly 1.5% at the image corners (about 10 px at 720p).
   Requesting the stream with `enableUndistortion=True` removes it on the device at no fps cost,
   so the browser can use a plain pinhole projection.
+- The game rotation vector's x/y axes are rotated 180° about Z relative to the accelerometer
+  and gyro axes: negate x and y of the quaternion's vector part. It maps IMU to world (not
+  inverted). Checked with `tools/imu_convention.py`: gravity error 2.3°, gyro error 2.8°/s.
+  The guess I made from still data alone was wrong, because still data can't tell these
+  conventions apart.
 - The IMU-to-color-camera extrinsics include a 90° rotation about Z. Apply them before
   using IMU orientation for the virtual camera.
 
