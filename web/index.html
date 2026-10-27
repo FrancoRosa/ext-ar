@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ext-ar</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; color: #eee; font: 13px/1.4 monospace; overflow: hidden; }
+    #stage { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+    #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #hud { position: fixed; top: 8px; left: 8px; padding: 6px 8px; background: #0008; border-radius: 4px; white-space: pre; pointer-events: none; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.20.0/dist/lil-gui.esm.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="video"></canvas>
+    <canvas id="gl"></canvas>
+  </div>
+  <div id="hud">connecting…</div>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

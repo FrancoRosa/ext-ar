@@ -75,16 +75,26 @@ familiar. It could later be wrapped behind a WebXR-like API if needed.
 | Video decode | `<img>`/`createImageBitmap` for MJPEG, [WebCodecs](https://developer.mozilla.org/docs/Web/API/WebCodecs_API) for H.264 | Start with MJPEG, switch to H.264 if bandwidth is a problem |
 | Debugging | Three.js helpers, [`lil-gui`](https://lil-gui.georgealways.com/) | Show axes, trajectory and planes. Tune parameters live |
 
+## Running
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -e .
+.venv/bin/python -m backend.main
+```
+
+Then open <http://127.0.0.1:8000>. The overlay shows fps, capture-to-display latency,
+dropped frames and the camera intrinsics.
+
 ## Workflow
 
-### 1. Capture and stream (no AR yet)
+### 1. Capture and stream (no AR yet) ✅
 - Build a depthai pipeline: color camera → MJPEG encoder → host.
 - Serve a web page that shows the frames over a WebSocket.
 - **Done when:** the browser shows live video with low latency (< 100 ms).
 
-### 2. Calibrated virtual camera
-- Read the color camera intrinsics from the device (`readCalibration()`), scaled to the
-  stream resolution.
+### 2. Calibrated virtual camera ✅
+- Undistort the color stream on the device and read the intrinsics from the frame metadata.
 - Send them to the browser once, when it connects. Build a Three.js projection matrix
   from `fx, fy, cx, cy`, width and height.
 - Draw the video as a full-screen background. Render a test grid on top.
@@ -176,7 +186,7 @@ Checked with `tools/probe.py`, `tools/live_check.py` and `tools/vio_check.py`:
 | Color camera (CAM_A) | Sony IMX378, 12 MP, autofocus, 1080p up to 60 fps |
 | Stereo pair (CAM_B/C) | 2× OmniVision OV9282 global shutter mono, 1280×800, 7.5 cm baseline |
 | IMU | Bosch BNO086, firmware 3.9.9: on-chip sensor fusion (rotation vectors) |
-| Color intrinsics @1280×720 | fx = fy = 1027.5, cx = 638.2, cy = 360.7, HFOV 68.8° |
+| Color intrinsics @1280×720 (undistorted stream) | fx = fy = 972.8, cx = 638.3, cy = 360.7, FOV 66.7° × 40.6° |
 | Measured rates | color 30 fps, depth 30 fps (640×400), IMU ~190 Hz |
 | VIO | `dai.node.BasaltVIO` runs on the host, ~60 poses/s from 640×400 stereo @ 60 fps + raw IMU |
 | Also available | `RTABMapVIO`, `RTABMapSLAM`, `StereoDepth`, `VideoEncoder` |
@@ -186,6 +196,13 @@ Notes:
   `GAME_ROTATION_VECTOR` (gyro + accel, no magnetometer) for 3-DoF AR. The magnetometer
   reported an accuracy of ±π rad when it wasn't calibrated, and indoor magnetic fields make
   it unreliable.
+- Take intrinsics from the frame's own metadata (`frame.getTransformation().getIntrinsicMatrix()`),
+  not from `readCalibration().getCameraIntrinsics(sock, w, h)`. The 16:9 stream is cropped and
+  scaled from the 4:3 sensor. The calibration call doesn't account for that and gives
+  fx = 1027.5 instead of 972.8 (about 5.6% off).
+- The color lens distortion is roughly 1.5% at the image corners (about 10 px at 720p).
+  Requesting the stream with `enableUndistortion=True` removes it on the device at no fps cost,
+  so the browser can use a plain pinhole projection.
 - The IMU-to-color-camera extrinsics include a 90° rotation about Z. Apply them before
   using IMU orientation for the virtual camera.
 
