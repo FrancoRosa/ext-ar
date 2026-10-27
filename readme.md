@@ -162,14 +162,35 @@ ext-ar/
 
 ## Requirements
 
-- OAK-D family camera with an IMU (OAK-D, OAK-D Pro, OAK-D S2, …) on a USB 3 port
-- Python 3.10+
+- OAK-D family camera with an IMU on a USB 3 port
+- Python 3.10+ and `depthai` 3.x (tested with 3.11.0 on Python 3.14)
 - A Chromium- or Firefox-based browser (WebCodecs is needed only for the H.264 path)
+
+## Verified hardware
+
+Checked with `tools/probe.py`, `tools/live_check.py` and `tools/vio_check.py`:
+
+| Item | Value |
+|---|---|
+| Device | OAK-D (RVC2 / Myriad X), board rev R1M0E1, USB 3 SuperSpeed |
+| Color camera (CAM_A) | Sony IMX378, 12 MP, autofocus, 1080p up to 60 fps |
+| Stereo pair (CAM_B/C) | 2× OmniVision OV9282 global shutter mono, 1280×800, 7.5 cm baseline |
+| IMU | Bosch BNO086, firmware 3.9.9: on-chip sensor fusion (rotation vectors) |
+| Color intrinsics @1280×720 | fx = fy = 1027.5, cx = 638.2, cy = 360.7, HFOV 68.8° |
+| Measured rates | color 30 fps, depth 30 fps (640×400), IMU ~190 Hz |
+| VIO | `dai.node.BasaltVIO` runs on the host, ~60 poses/s from 640×400 stereo @ 60 fps + raw IMU |
+| Also available | `RTABMapVIO`, `RTABMapSLAM`, `StereoDepth`, `VideoEncoder` |
+
+Notes:
+- `ROTATION_VECTOR` and `GAME_ROTATION_VECTOR` can't be enabled together. Use
+  `GAME_ROTATION_VECTOR` (gyro + accel, no magnetometer) for 3-DoF AR. The magnetometer
+  reported an accuracy of ±π rad when it wasn't calibrated, and indoor magnetic fields make
+  it unreliable.
+- The IMU-to-color-camera extrinsics include a 90° rotation about Z. Apply them before
+  using IMU orientation for the virtual camera.
 
 ## Open questions
 
-- Which IMU does the target OAK-D have (BNO085 vs BMI270)? This decides whether the IMU
-  fusion runs on the chip or on the host.
 - Is VIO accuracy on the host good enough, or is full SLAM (loop closure, saved maps)
   needed?
 - Single viewer on localhost, or several clients on the network (WebRTC would then be the
