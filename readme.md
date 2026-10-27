@@ -1,0 +1,176 @@
+# ext-ar
+
+Augmented reality in the browser, driven by an external **Luxonis OAK-D** camera.
+
+ext-ar turns an OAK-D into an AR tracking device. A Python backend reads the camera's
+color stream, stereo depth and built-in IMU, estimates the camera's **6-DoF pose**
+(orientation + position) and streams frames and poses to a web page. The page draws the
+video as a background and renders simple 3D content on top of it with a virtual camera
+that follows the real one, so virtual objects appear fixed in the room.
+
+The idea is similar to the WebXR `immersive-ar` session you get on a phone, but the
+tracking comes from an external USB camera instead of the device running the browser.
+
+## Features
+
+- Live color video from the OAK-D, shown in any modern browser
+- Orientation tracking (3-DoF) from the on-board IMU
+- Position tracking (6-DoF) through visual-inertial odometry (VIO) using the stereo
+  cameras + IMU
+- Virtual camera that uses the OAK-D's factory calibration (focal length, principal point),
+  so 3D content lines up with the real image
+- Floor/table plane detection from the depth map, for placing objects on real surfaces
+- Simple 3D primitives and glTF models as AR content
+
+## Architecture
+
+```
+┌────────────────────── OAK-D ───────────────────────┐
+│  RGB camera   Stereo pair (L/R)   IMU (accel/gyro) │
+│  On-device: MJPEG/H.264 encoder, stereo depth      │
+└───────────────────────┬────────────────────────────┘
+                        │ USB 3
+┌───────────────────────▼──────── Python backend ────┐
+│  depthai pipeline                                  │
+│  ├─ frames (encoded)                               │
+│  ├─ IMU samples ──┐                                │
+│  ├─ stereo frames ┴─► VIO ──► pose (R, t), timestamp│
+│  ├─ depth ──────────► plane detection              │
+│  └─ calibration ────► intrinsics                   │
+│  FastAPI server: static files + WebSocket          │
+└───────────────────────┬────────────────────────────┘
+                        │ WebSocket (frame + pose per message)
+┌───────────────────────▼──────── Browser ───────────┐
+│  Plain JS (ES modules) + Three.js                  │
+│  ├─ video frame  → background texture              │
+│  ├─ intrinsics   → camera projection matrix        │
+│  ├─ pose         → camera world transform          │
+│  └─ scene        → AR objects, anchors, planes     │
+└────────────────────────────────────────────────────┘
+```
+
+### A note on WebXR
+
+WebXR's `immersive-ar` mode needs the browser's own device to provide tracking (an
+ARCore phone or an XR headset). A desktop browser with a USB camera plugged into a
+separate Python process has no XR device, so the browser cannot start an AR session.
+
+So ext-ar does **not** use the WebXR runtime. It uses **Three.js** and sets the camera
+pose by hand from the backend's data. We still copy WebXR's ideas (reference spaces,
+per-frame viewer pose, anchors, hit-testing against planes) so the frontend code feels
+familiar. It could later be wrapped behind a WebXR-like API if needed.
+
+## Tech stack
+
+| Layer | Choice | Why |
+|---|---|---|
+| Camera SDK | [`depthai`](https://docs.luxonis.com/) (v3) | Official OAK-D SDK: color, stereo, depth, IMU, calibration, on-device encoding |
+| Pose tracking | DepthAI v3 VIO/SLAM nodes (Basalt VIO, RTAB-Map) | Built for OAK cameras. Fallbacks: OpenVINS, ORB-SLAM3 |
+| Orientation fallback | [`ahrs`](https://github.com/Mayitzin/ahrs) (Madgwick/Mahony) | Host-side IMU fusion for models whose IMU (BMI270) has no on-chip fusion |
+| Math | `numpy`, `scipy.spatial.transform` | Quaternions, frame conversions, plane fitting (RANSAC) |
+| Server | `FastAPI` + `uvicorn` (WebSocket + static files) | Small, async, one process |
+| Transport | WebSocket, binary messages | Sending each frame together with its pose keeps them in sync. Can move to WebRTC (`aiortc`) later for lower bandwidth |
+| Frontend | Plain JavaScript (ES modules), no build step | Simple to read and change |
+| 3D rendering | [Three.js](https://threejs.org/) | Scene graph, glTF loader, custom projection matrices |
+| Video decode | `<img>`/`createImageBitmap` for MJPEG, [WebCodecs](https://developer.mozilla.org/docs/Web/API/WebCodecs_API) for H.264 | Start with MJPEG, switch to H.264 if bandwidth is a problem |
+| Debugging | Three.js helpers, [`lil-gui`](https://lil-gui.georgealways.com/) | Show axes, trajectory and planes. Tune parameters live |
+
+## Workflow
+
+### 1. Capture and stream (no AR yet)
+- Build a depthai pipeline: color camera → MJPEG encoder → host.
+- Serve a web page that shows the frames over a WebSocket.
+- **Done when:** the browser shows live video with low latency (< 100 ms).
+
+### 2. Calibrated virtual camera
+- Read the color camera intrinsics from the device (`readCalibration()`), scaled to the
+  stream resolution.
+- Send them to the browser once, when it connects. Build a Three.js projection matrix
+  from `fx, fy, cx, cy`, width and height.
+- Draw the video as a full-screen background. Render a test grid on top.
+- **Done when:** a virtual grid placed at a known distance lines up with a printed
+  checkerboard at that distance.
+
+### 3. Orientation tracking (3-DoF)
+- Stream IMU samples (rotation vector if the IMU supports it, otherwise accel + gyro fused
+  on the host with Madgwick).
+- Convert from the OAK/OpenCV frame (x right, y down, z forward) to the Three.js frame
+  (x right, y up, z backward). Apply the IMU-to-camera extrinsics.
+- **Done when:** a virtual cube stays in place while the camera rotates. It will still
+  drift when the camera moves sideways.
+
+### 4. Position tracking (6-DoF)
+- Feed the stereo frames and IMU into VIO to get a pose `(R, t)` with timestamps.
+- Send each frame together with the pose from the same timestamp, so the image and the
+  virtual camera don't drift apart.
+- **Done when:** you can walk around a virtual object and it stays fixed in the room.
+
+### 5. Understanding the scene
+- Turn depth into a point cloud and fit a ground plane with RANSAC. Send the planes to the
+  browser.
+- Add hit-testing: click on the video → ray → plane intersection → place an anchor.
+- Optional: use the depth map to hide virtual objects behind real ones (occlusion).
+
+### 6. Content and polish
+- Load glTF models, add lighting that roughly matches the room, add shadows on detected
+  planes.
+- Record and replay sessions (frames + IMU + poses) to test without the camera.
+
+## Message protocol (draft)
+
+Server → client, on connect (JSON text):
+```json
+{ "type": "intrinsics", "width": 1280, "height": 720,
+  "fx": 1000.0, "fy": 1000.0, "cx": 640.0, "cy": 360.0 }
+```
+
+Server → client, every frame (binary): a 4-byte header length, then a JSON header, then
+the JPEG bytes.
+```json
+{ "type": "frame", "ts": 12.345678, "seq": 1024,
+  "pose": { "p": [0.0, 0.0, 0.0], "q": [0.0, 0.0, 0.0, 1.0] },
+  "tracking": "ok" }
+```
+`p` is the position in meters and `q` is the orientation as an `[x, y, z, w]` quaternion,
+both already in the Three.js world frame. `tracking` is `ok`, `limited` or `lost`.
+
+Server → client, when the scene changes (JSON text):
+```json
+{ "type": "planes", "planes": [ { "id": 1, "normal": [0, 1, 0], "d": 0.0,
+  "polygon": [[x, z], ...] } ] }
+```
+
+## Planned repository layout
+
+```
+ext-ar/
+├── backend/
+│   ├── main.py            # FastAPI app, WebSocket endpoint
+│   ├── pipeline.py        # depthai pipeline setup
+│   ├── tracking.py        # VIO / IMU fusion, frame conversions
+│   ├── planes.py          # depth → point cloud → RANSAC planes
+│   └── recorder.py        # record/replay sessions
+├── web/
+│   ├── index.html
+│   ├── main.js            # connects to the WebSocket, runs the render loop
+│   ├── camera.js          # intrinsics → projection, pose → camera transform
+│   ├── background.js      # video frame → background texture
+│   └── scene.js           # AR content, anchors, hit-testing
+├── pyproject.toml
+└── readme.md
+```
+
+## Requirements
+
+- OAK-D family camera with an IMU (OAK-D, OAK-D Pro, OAK-D S2, …) on a USB 3 port
+- Python 3.10+
+- A Chromium- or Firefox-based browser (WebCodecs is needed only for the H.264 path)
+
+## Open questions
+
+- Which IMU does the target OAK-D have (BNO085 vs BMI270)? This decides whether the IMU
+  fusion runs on the chip or on the host.
+- Is VIO accuracy on the host good enough, or is full SLAM (loop closure, saved maps)
+  needed?
+- Single viewer on localhost, or several clients on the network (WebRTC would then be the
+  better choice)?
