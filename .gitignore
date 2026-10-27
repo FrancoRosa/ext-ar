@@ -2,3 +2,5 @@
 __pycache__/
 tools/imu_record.npz
 tools/imu_report.txt
+tools/vio_record.npz
+tools/vio_report.txt

@@ -20,19 +20,26 @@ renderer.setClearColor(0x000000, 0);
 const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.01, 100);
 const world = createScene(camera);
 
-// --- pose: the backend's world has an arbitrary yaw, so "recenter" turns it to face -Z ---
-const rawPose = new THREE.Quaternion();
+// --- pose: the backend's world has an arbitrary heading and its origin where tracking started.
+// "Recenter" moves the world so the camera is at the origin, facing -Z, right now.
+const rawQuat = new THREE.Quaternion();
+const rawPos = new THREE.Vector3();
 const yawOffset = new THREE.Quaternion();
+const posOffset = new THREE.Vector3();
 let havePose = false;
 
 function recenter() {
-  const yaw = new THREE.Euler().setFromQuaternion(rawPose, 'YXZ').y;
+  const yaw = new THREE.Euler().setFromQuaternion(rawQuat, 'YXZ').y;
   yawOffset.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -yaw);
+  posOffset.copy(rawPos);
+  world.clearTrail();
   applyPose();
 }
 
 function applyPose() {
-  camera.quaternion.multiplyQuaternions(yawOffset, rawPose);
+  camera.quaternion.multiplyQuaternions(yawOffset, rawQuat);
+  camera.position.copy(rawPos).sub(posOffset).applyQuaternion(yawOffset);
+  world.addTrail(camera.position);
 }
 
 // Apply the pose that belongs to the frame being drawn, so video and 3D stay in sync.
@@ -44,7 +51,8 @@ const background = new VideoBackground(document.getElementById('video'), (header
   stats.tracking = header.tracking ?? '-';
   stats.imuDt = header.imu_dt ?? 0;
   if (header.pose && header.tracking !== 'lost') {
-    rawPose.fromArray(header.pose.q);
+    rawQuat.fromArray(header.pose.q);
+    rawPos.fromArray(header.pose.p);
     if (!havePose) {
       havePose = true;
       recenter();
@@ -71,6 +79,7 @@ const gui = new GUI({ title: 'ext-ar' });
 gui.add(p, 'mode', ['world', 'calibration']).onChange(world.applyMode);
 gui.add({ recenter }, 'recenter').name('recenter (R)');
 gui.add(p, 'height', 0, 3, 0.01).name('camera height (m)').onChange(world.applyHeight);
+gui.add(p, 'showTrail').name('trajectory').onChange(world.applyMode);
 const cal = gui.addFolder('calibration board').close();
 cal.add(p, 'distance', 0.1, 3, 0.005).name('distance (m)').onChange(world.placeBoard);
 cal.add(p, 'offsetX', -1, 1, 0.005).name('offset x (m)').onChange(world.placeBoard);
@@ -126,7 +135,8 @@ setInterval(() => {
     `fps      ${stats.fps}\n` +
     `latency  ${stats.latency.toFixed(0)} ms\n` +
     `dropped  ${stats.dropped}\n` +
-    `tracking ${stats.tracking} (imu Δt ${(stats.imuDt * 1000).toFixed(1)} ms)\n` +
+    `tracking ${stats.tracking} (pose Δt ${(stats.imuDt * 1000).toFixed(1)} ms)\n` +
+    `position ${camera.position.toArray().map((v) => v.toFixed(2).padStart(6)).join(' ')} m\n` +
     `yaw/pitch/roll ${deg(e.y).toFixed(1)}° ${deg(e.x).toFixed(1)}° ${deg(e.z).toFixed(1)}°\n` +
     (k ? `K        fx=${k.fx.toFixed(1)} fy=${k.fy.toFixed(1)} cx=${k.cx.toFixed(1)} cy=${k.cy.toFixed(1)}\n` +
          `FOV      ${fov.h.toFixed(1)}° x ${fov.v.toFixed(1)}°` : '');

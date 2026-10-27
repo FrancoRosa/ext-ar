@@ -2,7 +2,8 @@
 //
 // World-anchored (Three.js world, +Y up, the camera at the origin at `height` above the floor):
 // - a floor grid, a horizon ring at eye level and four colored markers 3 m away in ±X / ±Z.
-//   With orientation tracking they must stay put while the camera rotates.
+// - a small cube 1 m ahead: near objects show parallax, so it reveals position errors quickly.
+// - the camera trajectory since the last recenter.
 //
 // Camera-anchored (child of the camera, from step 2):
 // - a checkerboard to match against a printed one, a cross on the optical axis, a cube.
@@ -26,6 +27,7 @@ export function createScene(camera) {
     square: 0.025,
     opacity: 0.5,
     showCube: true,
+    showTrail: true,
   };
 
   // --- world content ---
@@ -61,6 +63,27 @@ export function createScene(camera) {
     box.add(labelSprite(m.label));
     world.add(box);
   }
+
+  const nearCube = new THREE.Mesh(
+    new THREE.BoxGeometry(0.15, 0.15, 0.15),
+    new THREE.MeshStandardMaterial({ color: 0xff66cc }),
+  );
+  nearCube.position.set(0, 0, -1);
+  nearCube.add(new THREE.LineSegments(
+    new THREE.EdgesGeometry(nearCube.geometry),
+    new THREE.LineBasicMaterial({ color: 0xffffff }),
+  ));
+  world.add(nearCube);
+
+  const TRAIL_MAX = 5000;
+  const trailGeo = new THREE.BufferGeometry();
+  trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL_MAX * 3), 3));
+  trailGeo.setDrawRange(0, 0);
+  const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xff00ff }));
+  trail.frustumCulled = false;
+  scene.add(trail);
+  let trailCount = 0;
+  const lastTrail = new THREE.Vector3(Infinity, 0, 0);
 
   // --- camera-anchored calibration board (step 2) ---
   const calib = new THREE.Group();
@@ -115,6 +138,7 @@ export function createScene(camera) {
   function applyMode() {
     world.visible = params.mode === 'world';
     calib.visible = params.mode === 'calibration';
+    trail.visible = world.visible && params.showTrail;
   }
 
   function applyHeight() {
@@ -133,6 +157,19 @@ export function createScene(camera) {
     placeBoard,
     applyMode,
     applyHeight,
+    addTrail(pos) {
+      if (trailCount >= TRAIL_MAX || pos.distanceTo(lastTrail) < 0.005) return;
+      lastTrail.copy(pos);
+      trailGeo.attributes.position.setXYZ(trailCount, pos.x, pos.y - 0.05, pos.z);  // just below the eye, so it's visible
+      trailGeo.attributes.position.needsUpdate = true;
+      trailCount++;
+      trailGeo.setDrawRange(0, trailCount);
+    },
+    clearTrail() {
+      trailCount = 0;
+      lastTrail.set(Infinity, 0, 0);
+      trailGeo.setDrawRange(0, 0);
+    },
     update(dt) {
       cube.visible = params.showCube;
       cube.rotation.x += dt * 0.5;

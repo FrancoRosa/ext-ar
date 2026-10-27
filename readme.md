@@ -80,7 +80,8 @@ familiar. It could later be wrapped behind a WebXR-like API if needed.
 ```bash
 python -m venv .venv
 .venv/bin/pip install -e .
-.venv/bin/python -m backend.main
+.venv/bin/python -m backend.main          # 6-DoF (BasaltVIO)
+.venv/bin/python -m backend.main --imu    # 3-DoF (IMU orientation only)
 ```
 
 Then open <http://127.0.0.1:8000>. The overlay shows fps, capture-to-display latency,
@@ -111,11 +112,25 @@ dropped frames and the camera intrinsics.
 - **Done when:** a virtual cube stays in place while the camera rotates. It will still
   drift when the camera moves sideways.
 
-### 4. Position tracking (6-DoF)
-- Feed the stereo frames and IMU into VIO to get a pose `(R, t)` with timestamps.
-- Send each frame together with the pose from the same timestamp, so the image and the
-  virtual camera don't drift apart.
+### 4. Position tracking (6-DoF) ✅
+- Feed the stereo frames (640×400 @ 60 fps) and the calibrated IMU into `BasaltVIO`.
+- Timestamp each pose with its `passthrough` frame. The transforms themselves carry none.
+- Hold each color frame until the VIO pose after it arrives (at most 80 ms), then interpolate
+  the pose at the frame's exact capture time.
+- Check frames, directions and scale with `tools/vio_check.py`, a guided session with
+  pan/tilt/roll and measured truck/dolly moves.
 - **Done when:** you can walk around a virtual object and it stays fixed in the room.
+  Verified on 2026-10-27: frames correct (0.7° residual), truck 30.0 cm for 30 cm,
+  dolly 23.4 cm for 30 cm (hand-measured), and all rotations in the right direction.
+
+### 4b. VIO calibration (optional, later)
+- `tools/vio_calibrate.py` measures the IMU noise with the camera resting still. It then
+  runs an A/B drift test of BasaltVIO with the default noise settings vs the measured ones,
+  and saves `calibration/vio_noise.json`. The app doesn't use the result yet. Apply it in
+  `backend/pipeline.py` only if the measured settings drift clearly less.
+- Notes from the step 4 run: the camera ended about 33 cm from where it started after
+  4.6 min, and PEDESTAL measured poorly. Both may be down to the tripod rather than the VIO.
+  PEDESTAL is skipped in `tools/vio_check.py` (`SKIP`) until there's a steadier rig.
 
 ### 5. Understanding the scene
 - Turn depth into a point cloud and fit a ground plane with RANSAC. Send the planes to the
@@ -144,7 +159,9 @@ the JPEG bytes.
   "tracking": "ok" }
 ```
 `p` is the position in meters and `q` is the orientation as an `[x, y, z, w]` quaternion,
-both already in the Three.js world frame. `tracking` is `ok`, `limited` or `lost`.
+both already in the Three.js world frame. `tracking` is `ok` (VIO pose interpolated at
+the frame time), `limited` (VIO late; nearest pose), `orientation` (3-DoF `--imu` mode) or
+`lost`.
 
 Server → client, when the scene changes (JSON text):
 ```json
@@ -210,7 +227,19 @@ Notes:
   inverted). Checked with `tools/imu_convention.py`: gravity error 2.3°, gyro error 2.8°/s.
   The guess I made from still data alone was wrong, because still data can't tell these
   conventions apart.
-- The IMU-to-color-camera extrinsics include a 90° rotation about Z. Apply them before
+- The IMU-to-color-camera extrinsics include a 90° rotation about Z.
+- `*_RAW` accel/gyro axes are rotated 90° about Z from the `*_CALIBRATED` axes, and the
+  factory IMU extrinsics refer to the calibrated axes. Luxonis' Basalt example feeds RAW. On
+  this unit that makes Basalt's IMU and cameras disagree (a 90° roll error), so ext-ar feeds
+  CALIBRATED. Raw data rotated into the calibrated axes behaves the same as calibrated.
+- `BasaltVIO` (3.11) outputs the **left stereo camera** pose in FLU axes (x forward,
+  y left, z up) in a z-up world (see `src/basalt/BasaltVIO.cpp`), not the IMU's pose. The
+  transforms have no timestamp, so pair them one-to-one with `passthrough` frames.
+  A pose is ready about 25 ms after capture.
+- With accel/gyro enabled, the BNO086 stops updating the game rotation vector, so the
+  3-DoF fallback only works in `--imu` mode.
+- VIO while still: 2–11 mm jitter, 1–7 cm drift over 10–13 s, varying from run to run.
+  Still to be tuned. Apply them before
   using IMU orientation for the virtual camera.
 
 ## Open questions

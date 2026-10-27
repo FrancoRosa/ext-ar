@@ -1,10 +1,12 @@
 """FastAPI app: serves the web client and streams camera frames over a WebSocket.
 
-Run:  .venv/bin/python -m backend.main
+Run:  .venv/bin/python -m backend.main          (6-DoF: BasaltVIO)
+      .venv/bin/python -m backend.main --imu    (3-DoF: IMU orientation only)
 """
 import asyncio
 import json
 import struct
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -40,7 +42,7 @@ def publish(frame: Frame) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
-    camera = CameraPipeline(lambda f: loop.call_soon_threadsafe(publish, f))
+    camera = CameraPipeline(lambda f: loop.call_soon_threadsafe(publish, f), use_vio="--imu" not in sys.argv)
     await asyncio.to_thread(camera.start)
     app.state.camera = camera
     yield
