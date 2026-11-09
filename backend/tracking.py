@@ -22,10 +22,6 @@ RV_TRANSPOSE = False
 
 M_TW = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=float)  # W -> T
 F_CG = np.diag([1.0, -1.0, -1.0])                                 # G -> C
-# BasaltVIO (depthai 3.11, src/basalt/BasaltVIO.cpp) outputs the pose of the LEFT stereo camera
-# in FLU body axes (x forward, y left, z up), in a z-up world. A_FC maps OpenCV camera axes
-# (x right, y down, z forward) to FLU: v_F = A_FC v_C.
-A_FC = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], dtype=float)
 
 
 def quat_to_mat(x, y, z, w) -> np.ndarray:
@@ -61,38 +57,13 @@ def imu_rotation(x, y, z, w) -> np.ndarray:
     return R.T if RV_TRANSPOSE else R
 
 
-def slerp(q0, q1, u: float) -> np.ndarray:
-    """Spherical interpolation between [x, y, z, w] quaternions."""
-    q0, q1 = np.asarray(q0, float), np.asarray(q1, float)
-    d = np.dot(q0, q1)
-    if d < 0:
-        q1, d = -q1, -d
-    if d > 0.9995:
-        q = q0 + u * (q1 - q0)
-    else:
-        th = np.arccos(d)
-        q = (np.sin((1 - u) * th) * q0 + np.sin(u * th) * q1) / np.sin(th)
-    return q / np.linalg.norm(q)
-
-
 class PoseTracker:
-    """Turns IMU orientation or VIO poses into the color camera's pose in the Three.js world."""
+    """Turns the IMU's game rotation vector into the color camera's orientation in the Three.js world."""
 
-    def __init__(self, imu_to_camera: np.ndarray, color_to_left: np.ndarray | None = None):
-        """imu_to_camera: 4x4 from calib.getImuToCameraExtrinsics(CAM_A) (cm).
-        color_to_left: 4x4 from calib.getCameraExtrinsics(CAM_A, CAM_B), maps color camera points
-        into the left camera (cm). Needed for VIO poses."""
+    def __init__(self, imu_to_camera: np.ndarray):
+        """imu_to_camera: 4x4 from calib.getImuToCameraExtrinsics(CAM_A) (cm)."""
         self.R_IC = np.asarray(imu_to_camera, float)[:3, :3].T
-        if color_to_left is not None:
-            T = np.asarray(color_to_left, float)
-            self.R_LC, self.t_LC = T[:3, :3], T[:3, 3] / 100  # color camera in the left camera frame
 
     def camera_quat(self, rv) -> list[float]:
         """Game rotation vector (x, y, z, w) -> Three.js camera orientation in world T, [x, y, z, w]."""
         return mat_to_quat(M_TW @ imu_rotation(*rv) @ self.R_IC @ F_CG)
-
-    def camera_pose_vio(self, p_WL, q_WL) -> tuple[list[float], list[float]]:
-        """BasaltVIO pose (left camera, FLU axes, z-up world) -> Three.js color camera (position, quaternion)."""
-        R_WL = quat_to_mat(*q_WL) @ A_FC  # left camera, OpenCV axes
-        p = M_TW @ (np.asarray(p_WL) + R_WL @ self.t_LC)
-        return [float(v) for v in p], mat_to_quat(M_TW @ R_WL @ self.R_LC @ F_CG)

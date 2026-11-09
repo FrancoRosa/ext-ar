@@ -2,50 +2,44 @@
 
 Augmented reality in the browser, driven by an external **Luxonis OAK-D** camera.
 
-ext-ar turns an OAK-D into an AR tracking device. A Python backend reads the camera's
-color stream, stereo depth and built-in IMU, estimates the camera's **6-DoF pose**
-(orientation + position) and streams frames and poses to a web page. The page draws the
-video as a background and renders simple 3D content on top of it with a virtual camera
-that follows the real one, so virtual objects appear fixed in the room.
-
-The idea is similar to the WebXR `immersive-ar` session you get on a phone, but the
-tracking comes from an external USB camera instead of the device running the browser.
+ext-ar overlays surveyed points on live video outdoors. A Python backend reads the OAK-D's
+color stream and built-in IMU (**orientation**) and an RTK GNSS receiver with two antennas
+(**position and heading**). It streams frames, orientations and fixes to a web page. The page
+draws the video as a background and renders the survey points on top of it with a virtual
+camera that follows the real one, so they appear fixed on the ground.
 
 ## Features
 
 - Live color video from the OAK-D, shown in any modern browser
-- Orientation tracking (3-DoF) from the on-board IMU
-- Position tracking (6-DoF) through visual-inertial odometry (VIO) using the stereo
-  cameras + IMU
+- Orientation from the OAK-D's IMU (BNO086 game rotation vector, fused on the chip)
+- Position from an RTK GNSS receiver (Septentrio mosaic-H, 10 Hz), heading from its two antennas
 - Virtual camera that uses the OAK-D's factory calibration (focal length, principal point),
   so 3D content lines up with the real image
-- Floor/table plane detection from the depth map, for placing objects on real surfaces
-- Simple 3D primitives and glTF models as AR content
+- Survey points (EPSG:5387) drawn as cubes on the ground
 
 ## Architecture
 
 ```
-┌────────────────────── OAK-D ───────────────────────┐
-│  RGB camera   Stereo pair (L/R)   IMU (accel/gyro) │
-│  On-device: MJPEG/H.264 encoder, stereo depth      │
-└───────────────────────┬────────────────────────────┘
-                        │ USB 3
-┌───────────────────────▼──────── Python backend ────┐
-│  depthai pipeline                                  │
-│  ├─ frames (encoded)                               │
-│  ├─ IMU samples ──┐                                │
-│  ├─ stereo frames ┴─► VIO ──► pose (R, t), timestamp│
-│  ├─ depth ──────────► plane detection              │
-│  └─ calibration ────► intrinsics                   │
-│  FastAPI server: static files + WebSocket          │
-└───────────────────────┬────────────────────────────┘
-                        │ WebSocket (frame + pose per message)
+┌──────────── OAK-D ────────────┐   ┌──── Septentrio mosaic-H ────┐
+│  RGB camera   IMU (BNO086)    │   │  RTK position, 2-antenna    │
+│  On-device: MJPEG encoder,    │   │  heading, 10 Hz (SBF)       │
+│  undistortion, IMU fusion     │   └──────────────┬──────────────┘
+└───────────────┬───────────────┘                  │ USB serial
+                │ USB 3              ┌─────────────▼──────────────┐
+                │                    │  Node bridge (apiws.js)    │
+                │                    │  localhost:10000           │
+┌───────────────▼────────────────────┴─────── Python backend ────┐
+│  depthai pipeline: frames + game rotation vector → orientation │
+│  geo.py: fixes + heading → survey points in the camera's world │
+│  FastAPI server: static files + WebSocket                      │
+└───────────────────────┬────────────────────────────────────────┘
+                        │ WebSocket (frame + orientation, GNSS fixes)
 ┌───────────────────────▼──────── Browser ───────────┐
 │  Plain JS (ES modules) + Three.js                  │
-│  ├─ video frame  → background texture              │
+│  ├─ video frame  → background                      │
 │  ├─ intrinsics   → camera projection matrix        │
-│  ├─ pose         → camera world transform          │
-│  └─ scene        → AR objects, anchors, planes     │
+│  ├─ orientation  → camera rotation                 │
+│  └─ GNSS align   → survey cubes around the camera  │
 └────────────────────────────────────────────────────┘
 ```
 
@@ -56,36 +50,37 @@ ARCore phone or an XR headset). A desktop browser with a USB camera plugged into
 separate Python process has no XR device, so the browser cannot start an AR session.
 
 So ext-ar does **not** use the WebXR runtime. It uses **Three.js** and sets the camera
-pose by hand from the backend's data. We still copy WebXR's ideas (reference spaces,
-per-frame viewer pose, anchors, hit-testing against planes) so the frontend code feels
-familiar. It could later be wrapped behind a WebXR-like API if needed.
+pose by hand from the backend's data.
 
 ## Tech stack
 
 | Layer | Choice | Why |
 |---|---|---|
-| Camera SDK | [`depthai`](https://docs.luxonis.com/) (v3) | Official OAK-D SDK: color, stereo, depth, IMU, calibration, on-device encoding |
-| Pose tracking | DepthAI v3 VIO/SLAM nodes (Basalt VIO, RTAB-Map) | Built for OAK cameras. Fallbacks: OpenVINS, ORB-SLAM3 |
-| Orientation fallback | [`ahrs`](https://github.com/Mayitzin/ahrs) (Madgwick/Mahony) | Host-side IMU fusion for models whose IMU (BMI270) has no on-chip fusion |
-| Math | `numpy`, `scipy.spatial.transform` | Quaternions, frame conversions, plane fitting (RANSAC) |
+| Camera SDK | [`depthai`](https://docs.luxonis.com/) (v3) | Official OAK-D SDK: color, IMU, calibration, on-device encoding |
+| Orientation | BNO086 game rotation vector | Fused on the chip, steadier than any host-side filter we tried |
+| Position | RTK GNSS (Septentrio mosaic-H) via a Node bridge | cm-level position and a 2-antenna heading, no drift |
+| Math | `numpy` | Quaternions, frame conversions, UTM projection |
 | Server | `FastAPI` + `uvicorn` (WebSocket + static files) | Small, async, one process |
 | Transport | WebSocket, binary messages | Sending each frame together with its pose keeps them in sync. Can move to WebRTC (`aiortc`) later for lower bandwidth |
 | Frontend | Plain JavaScript (ES modules), no build step | Simple to read and change |
 | 3D rendering | [Three.js](https://threejs.org/) | Scene graph, glTF loader, custom projection matrices |
 | Video decode | `<img>`/`createImageBitmap` for MJPEG, [WebCodecs](https://developer.mozilla.org/docs/Web/API/WebCodecs_API) for H.264 | Start with MJPEG, switch to H.264 if bandwidth is a problem |
-| Debugging | Three.js helpers, [`lil-gui`](https://lil-gui.georgealways.com/) | Show axes, trajectory and planes. Tune parameters live |
+| Debugging | Three.js helpers, [`lil-gui`](https://lil-gui.georgealways.com/) | Test objects, calibration board. Tune parameters live |
 
 ## Running
 
 ```bash
 python -m venv .venv
 .venv/bin/pip install -e .
-.venv/bin/python -m backend.main          # 6-DoF (BasaltVIO)
-.venv/bin/python -m backend.main --imu    # 3-DoF (IMU orientation only)
+.venv/bin/python -m backend.main
 ```
 
+The GNSS bridge (`node apiws.js` in `mosaic_hc05`) must be running on `localhost:10000`.
+The server runs under a supervisor that restarts it if it crashes (e.g. the camera dropping
+off USB). After a restart the browser shows a notice and re-aligns with the GNSS.
+
 Then open <http://127.0.0.1:8000>. The overlay shows fps, capture-to-display latency,
-dropped frames and the camera intrinsics.
+dropped frames, the GNSS fix and alignment, and the camera intrinsics.
 
 ## Workflow
 
@@ -112,36 +107,63 @@ dropped frames and the camera intrinsics.
 - **Done when:** a virtual cube stays in place while the camera rotates. It will still
   drift when the camera moves sideways.
 
-### 4. Position tracking (6-DoF) ✅
-- Feed the stereo frames (640×400 @ 60 fps) and the calibrated IMU into `BasaltVIO`.
-- Timestamp each pose with its `passthrough` frame. The transforms themselves carry none.
-- Hold each color frame until the VIO pose after it arrives (at most 80 ms), then interpolate
-  the pose at the frame's exact capture time.
-- Check frames, directions and scale with `tools/vio_check.py`, a guided session with
-  pan/tilt/roll and measured truck/dolly moves.
-- **Done when:** you can walk around a virtual object and it stays fixed in the room.
-  Verified on 2026-10-27: frames correct (0.7° residual), truck 30.0 cm for 30 cm,
-  dolly 23.4 cm for 30 cm (hand-measured), and all rotations in the right direction.
+### 4–5. VIO, loop closure and plane detection (removed)
+- Basalt VIO, RTAB-Map loop closure, a hybrid IMU + VIO mode, stereo-depth plane detection
+  and tap-to-place were built and tested indoors (2026-10-27). Outdoors on 2026-11-05 the
+  VIO diverged by about 3 km within minutes and its poses arrived 0.5–0.9 s late, while
+  IMU orientation + RTK GNSS position held the survey points steady. All the VIO-based code
+  was removed (Basalt VIO is in commit 5b3420c).
 
-### 4b. VIO calibration (optional, later)
-- `tools/vio_calibrate.py` measures the IMU noise with the camera resting still. It then
-  runs an A/B drift test of BasaltVIO with the default noise settings vs the measured ones,
-  and saves `calibration/vio_noise.json`. The app doesn't use the result yet. Apply it in
-  `backend/pipeline.py` only if the measured settings drift clearly less.
-- Notes from the step 4 run: the camera ended about 33 cm from where it started after
-  4.6 min, and PEDESTAL measured poorly. Both may be down to the tripod rather than the VIO.
-  PEDESTAL is skipped in `tools/vio_check.py` (`SKIP`) until there's a steadier rig.
-
-### 5. Understanding the scene
-- Turn depth into a point cloud and fit a ground plane with RANSAC. Send the planes to the
-  browser.
-- Add hit-testing: click on the video → ray → plane intersection → place an anchor.
-- Optional: use the depth map to hide virtual objects behind real ones (occlusion).
+### 5. GNSS georeferencing ✅
+- A Septentrio mosaic-H (dual antenna) streams fixes through a Node bridge
+  (`node apiws.js` in `mosaic_hc05`) on `ws://localhost:10000`: a plain WebSocket, no
+  Socket.IO. Each epoch is a 63-byte binary frame (10 Hz, about 650 B/s; format in
+  `mosaic_hc05/js/wire.js`); rare messages are JSON text `[type, message]`, and `meta` comes
+  first with the fix-type names. `backend/geo.py` decodes it with `struct` over `websockets`.
+- The bridge reports `height` in **feet** (converted to m), and Septentrio's "do not use" values
+  (-2e10, scaled) when there's no fix. Heading = pitch = roll = 0 means no attitude.
+- Fixes arrive about 40 ms after the epoch. Each fix is
+  paired with the camera pose at its GPS time of week (`time`), not at its arrival. This needs
+  the host clock synced (NTP).
+- Survey points (`backend/points.json`) are EPSG:5387 (Peru96 / UTM 18S) northing/easting.
+  They and the fixes go into a local ENU tangent plane at the points' centroid. The projection
+  (Krüger series) matches pyproj to 2 µm. Working in raw UTM grid units would be off by about
+  0.1% in scale and 0.7° in heading (grid convergence) here. Peru96 is taken as equal to the
+  RTK base's frame (no datum shift).
+- The camera stays at the origin of the backend's world and the IMU turns it at frame rate.
+  Each GNSS fix sets the transform from the local ENU frame to that world (yaw +
+  translation, both frames are gravity-aligned):
+  - **yaw** from the dual-antenna heading against the IMU's heading, filtered over 5 s, so
+    the IMU's slow heading drift is removed and the GNSS heading noise is smoothed out.
+  - **translation** from each fix directly: antenna position − lever arm. GNSS *is* the
+    camera position, at 10 Hz.
+  - Pitch/roll stay with the IMU, which is far steadier than a GNSS baseline.
+  - Without a heading (no attitude fix) the last yaw is kept; there's no alignment until the
+    first heading arrives.
+- Points are drawn as 30 cm cubes standing `camera height` (slider) below the camera, with a
+  cross at the exact point and the point's index. The HUD shows the fix, N/E/h, heading
+  and the alignment's yaw.
+- Replaying a still 10 Hz capture (RTK fixed): 5–8 mm position jitter, 0.06° yaw jitter.
+- The guide line (`backend/lines.json`, same n/e format) is the points joined in file order,
+  drawn as a ribbon 1 ft wide and 2 in tall on the ground. Always visible at the top of the
+  view, with a crosshair at the centre:
+  - **distance** from where the centre of the view meets the ground to the nearest point of
+    the line, in ft, with which side the line is on. If the centre doesn't meet the ground
+    (aimed above the horizon), it's measured from the point under the camera.
+  - **heading error** between the camera's heading (or the top of the image, when looking
+    nearly straight down) and the direction of the nearest segment (file order), with which
+    way to turn. The line itself takes this colour.
+  - Colours: within 1 (° or ft) green, under 5 yellow, under 15 orange, otherwise red.
+- The receiver details (HUD) and settings are folded into a "receiver & settings" panel.
+- Far from the points' centroid the yaw noise is magnified: 0.05° is about 9 cm at 100 m.
+- Points more than 1 km from the others are skipped with a warning, to catch typos.
+- Options: `--gnss URL|off`, `--points PATH`, `--lines PATH`, `--heading-offset DEG` (camera heading minus
+  the main→aux antenna heading), `--antenna X,Y,Z` (antenna in camera axes: right, up, back, m).
+  The GUI's "survey points (GNSS)" folder sets the same live.
 
 ### 6. Content and polish
-- Load glTF models, add lighting that roughly matches the room, add shadows on detected
-  planes.
-- Record and replay sessions (frames + IMU + poses) to test without the camera.
+- Load glTF models, survey points with heights.
+- Record and replay sessions (frames + IMU + GNSS) to test without the camera.
 
 ## Message protocol (draft)
 
@@ -156,35 +178,53 @@ the JPEG bytes.
 ```json
 { "type": "frame", "ts": 12.345678, "seq": 1024,
   "pose": { "p": [0.0, 0.0, 0.0], "q": [0.0, 0.0, 0.0, 1.0] },
-  "tracking": "ok" }
+  "tracking": "orientation" }
 ```
-`p` is the position in meters and `q` is the orientation as an `[x, y, z, w]` quaternion,
-both already in the Three.js world frame. `tracking` is `ok` (VIO pose interpolated at
-the frame time), `limited` (VIO late; nearest pose), `orientation` (3-DoF `--imu` mode) or
-`lost`.
+`q` is the orientation as an `[x, y, z, w]` quaternion in the Three.js world frame; `p` is
+always the origin (the GNSS alignment moves the content instead). `tracking` is `orientation`
+(IMU sample within 30 ms of the frame), `limited` (nearest sample further away) or `lost`.
 
-Server → client, when the scene changes (JSON text):
+Server → client, on connect (JSON text): survey points in the geo frame (x = east,
+z = -north, m, around the points' centroid).
 ```json
-{ "type": "planes", "planes": [ { "id": 1, "normal": [0, 1, 0], "d": 0.0,
-  "polygon": [[x, z], ...] } ] }
+{ "type": "geo_points", "points": [ { "id": 0, "n": 8501246.73, "e": 831490.24, "x": -8.19, "z": 1.84 } ] }
 ```
 
-## Planned repository layout
+Server → client, on connect (JSON text): the guide line, same frame, in order.
+```json
+{ "type": "geo_line", "points": [ { "id": 46, "n": 8501253.40, "e": 831501.17, "x": 2.88, "z": -4.60 } ] }
+```
+
+Server → client, for every GNSS epoch (JSON text). `align` maps the geo frame into the backend's
+world, `B = R_y(yaw) L + t` (null until aligned):
+```json
+{ "type": "gnss", "fix": "RTK Fixed", "pos_ok": true, "att_ok": true, "latency": 0.49,
+  "lat": -13.5384, "lon": -71.9377, "height": 3400.04, "n": 8501248.17, "e": 831491.06,
+  "heading": 123.4, "pitch": 1.5,
+  "align": { "yaw": 0.65, "t": [2.0, -1.5, 4.0], "u_ref": 3329.1 } }
+```
+
+Client → server (JSON text): `{ "type": "geo_config", "heading_offset": 0, "lever": [x, y, z], "reset": false }` tunes the
+GNSS alignment.
+
+## Repository layout
 
 ```
 ext-ar/
 ├── backend/
 │   ├── main.py            # FastAPI app, WebSocket endpoint
 │   ├── pipeline.py        # depthai pipeline setup
-│   ├── tracking.py        # VIO / IMU fusion, frame conversions
-│   ├── planes.py          # depth → point cloud → RANSAC planes
-│   └── recorder.py        # record/replay sessions
+│   ├── tracking.py        # IMU orientation, frame conversions
+│   ├── geo.py             # GNSS bridge client, UTM ↔ lat/lon, geo ↔ camera alignment
+│   ├── points.json        # survey points (EPSG:5387)
+│   └── lines.json         # guide line points, joined in order
 ├── web/
 │   ├── index.html
 │   ├── main.js            # connects to the WebSocket, runs the render loop
 │   ├── camera.js          # intrinsics → projection, pose → camera transform
 │   ├── background.js      # video frame → background texture
-│   └── scene.js           # AR content, anchors, hit-testing
+│   ├── geo.js             # survey cubes, guide line, distance/heading guidance
+│   └── scene.js           # test content, calibration board
 ├── pyproject.toml
 └── readme.md
 ```
@@ -192,12 +232,13 @@ ext-ar/
 ## Requirements
 
 - OAK-D family camera with an IMU on a USB 3 port
+- RTK GNSS receiver with two antennas (Septentrio mosaic-H) and its Node bridge
 - Python 3.10+ and `depthai` 3.x (tested with 3.11.0 on Python 3.14)
 - A Chromium- or Firefox-based browser (WebCodecs is needed only for the H.264 path)
 
 ## Verified hardware
 
-Checked with `tools/probe.py`, `tools/live_check.py` and `tools/vio_check.py`:
+Checked with `tools/probe.py` and `tools/live_check.py`:
 
 | Item | Value |
 |---|---|
@@ -206,9 +247,7 @@ Checked with `tools/probe.py`, `tools/live_check.py` and `tools/vio_check.py`:
 | Stereo pair (CAM_B/C) | 2× OmniVision OV9282 global shutter mono, 1280×800, 7.5 cm baseline |
 | IMU | Bosch BNO086, firmware 3.9.9: on-chip sensor fusion (rotation vectors) |
 | Color intrinsics @1280×720 (undistorted stream) | fx = fy = 972.8, cx = 638.3, cy = 360.7, FOV 66.7° × 40.6° |
-| Measured rates | color 30 fps, depth 30 fps (640×400), IMU ~190 Hz |
-| VIO | `dai.node.BasaltVIO` runs on the host, ~60 poses/s from 640×400 stereo @ 60 fps + raw IMU |
-| Also available | `RTABMapVIO`, `RTABMapSLAM`, `StereoDepth`, `VideoEncoder` |
+| Measured rates | color 30 fps, IMU ~190 Hz |
 
 Notes:
 - `ROTATION_VECTOR` and `GAME_ROTATION_VECTOR` can't be enabled together. Use
@@ -228,23 +267,3 @@ Notes:
   The guess I made from still data alone was wrong, because still data can't tell these
   conventions apart.
 - The IMU-to-color-camera extrinsics include a 90° rotation about Z.
-- `*_RAW` accel/gyro axes are rotated 90° about Z from the `*_CALIBRATED` axes, and the
-  factory IMU extrinsics refer to the calibrated axes. Luxonis' Basalt example feeds RAW. On
-  this unit that makes Basalt's IMU and cameras disagree (a 90° roll error), so ext-ar feeds
-  CALIBRATED. Raw data rotated into the calibrated axes behaves the same as calibrated.
-- `BasaltVIO` (3.11) outputs the **left stereo camera** pose in FLU axes (x forward,
-  y left, z up) in a z-up world (see `src/basalt/BasaltVIO.cpp`), not the IMU's pose. The
-  transforms have no timestamp, so pair them one-to-one with `passthrough` frames.
-  A pose is ready about 25 ms after capture.
-- With accel/gyro enabled, the BNO086 stops updating the game rotation vector, so the
-  3-DoF fallback only works in `--imu` mode.
-- VIO while still: 2–11 mm jitter, 1–7 cm drift over 10–13 s, varying from run to run.
-  Still to be tuned. Apply them before
-  using IMU orientation for the virtual camera.
-
-## Open questions
-
-- Is VIO accuracy on the host good enough, or is full SLAM (loop closure, saved maps)
-  needed?
-- Single viewer on localhost, or several clients on the network (WebRTC would then be the
-  better choice)?

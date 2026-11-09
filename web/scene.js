@@ -1,9 +1,8 @@
-// Test content.
+// Test content (hidden by default: "test objects" in the panel).
 //
 // World-anchored (Three.js world, +Y up, the camera at the origin at `height` above the floor):
 // - a floor grid, a horizon ring at eye level and four colored markers 3 m away in ±X / ±Z.
-// - a small cube 1 m ahead: near objects show parallax, so it reveals position errors quickly.
-// - the camera trajectory since the last recenter.
+// - a small cube 1 m ahead.
 //
 // Camera-anchored (child of the camera, from step 2):
 // - a checkerboard to match against a printed one, a cross on the optical axis, a cube.
@@ -27,7 +26,7 @@ export function createScene(camera) {
     square: 0.025,
     opacity: 0.5,
     showCube: true,
-    showTrail: true,
+    showTest: false,  // grid, horizon, markers and the near cube
   };
 
   // --- world content ---
@@ -74,16 +73,6 @@ export function createScene(camera) {
     new THREE.LineBasicMaterial({ color: 0xffffff }),
   ));
   world.add(nearCube);
-
-  const TRAIL_MAX = 5000;
-  const trailGeo = new THREE.BufferGeometry();
-  trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL_MAX * 3), 3));
-  trailGeo.setDrawRange(0, 0);
-  const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xff00ff }));
-  trail.frustumCulled = false;
-  scene.add(trail);
-  let trailCount = 0;
-  const lastTrail = new THREE.Vector3(Infinity, 0, 0);
 
   // --- camera-anchored calibration board (step 2) ---
   const calib = new THREE.Group();
@@ -136,14 +125,12 @@ export function createScene(camera) {
   }
 
   function applyMode() {
-    world.visible = params.mode === 'world';
+    world.visible = params.mode === 'world' && params.showTest;
     calib.visible = params.mode === 'calibration';
-    trail.visible = world.visible && params.showTrail;
   }
 
   function applyHeight() {
-    // The camera stays at the origin (3-DoF), so move the floor instead.
-    floor.position.y = -params.height;
+    floor.position.y = -params.height;  // `height` below the camera
   }
 
   rebuildBoard();
@@ -157,19 +144,6 @@ export function createScene(camera) {
     placeBoard,
     applyMode,
     applyHeight,
-    addTrail(pos) {
-      if (trailCount >= TRAIL_MAX || pos.distanceTo(lastTrail) < 0.005) return;
-      lastTrail.copy(pos);
-      trailGeo.attributes.position.setXYZ(trailCount, pos.x, pos.y - 0.05, pos.z);  // just below the eye, so it's visible
-      trailGeo.attributes.position.needsUpdate = true;
-      trailCount++;
-      trailGeo.setDrawRange(0, trailCount);
-    },
-    clearTrail() {
-      trailCount = 0;
-      lastTrail.set(Infinity, 0, 0);
-      trailGeo.setDrawRange(0, 0);
-    },
     update(dt) {
       cube.visible = params.showCube;
       cube.rotation.x += dt * 0.5;

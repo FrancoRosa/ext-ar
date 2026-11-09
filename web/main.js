@@ -1,14 +1,19 @@
 // Connects to the backend, draws the video, and renders a Three.js scene on top of it with a
-// virtual camera that uses the real camera's intrinsics and the pose sent with each frame.
+// virtual camera that uses the real camera's intrinsics and the orientation sent with each frame.
+// The camera stays at the origin: the GNSS alignment moves the survey points around it.
 
 import * as THREE from 'three';
 import GUI from 'lil-gui';
 import { applyIntrinsics, fovDegrees } from './camera.js';
 import { VideoBackground } from './background.js';
 import { createScene } from './scene.js';
+import { GeoPoints, band } from './geo.js';
 
 const stage = document.getElementById('stage');
 const hud = document.getElementById('hud');
+const gDist = document.getElementById('g-dist');
+const gAngle = document.getElementById('g-angle');
+const FT = 0.3048;
 
 const stats = { frames: 0, fps: 0, latency: 0, dropped: 0, lastSeq: -1, tracking: '-', imuDt: 0 };
 let intrinsics = null;
@@ -20,26 +25,51 @@ renderer.setClearColor(0x000000, 0);
 const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.01, 100);
 const world = createScene(camera);
 
-// --- pose: the backend's world has an arbitrary heading and its origin where tracking started.
-// "Recenter" moves the world so the camera is at the origin, facing -Z, right now.
+// Content in the backend's world frame (survey points): turned with the recenter transform.
+const root = new THREE.Group();
+world.scene.add(root);
+const geo = new GeoPoints(root);
+let gnss = null, gnssAt = 0;  // last GNSS message and when it arrived
+let ws = null;
+let session = null;  // server session id; a new one means the server restarted
+let notice = '', noticeUntil = 0;
+
+function showNotice(text, seconds = 6) {
+  notice = text;
+  noticeUntil = performance.now() + seconds * 1000;
+}
+
+function onHello(msg) {
+  if (session !== null && msg.session !== session) {
+    // New IMU world (arbitrary heading): the old alignment no longer applies.
+    geo.update(null);
+    havePose = false;  // recenter on the first new pose
+    showNotice('tracking restarted: re-aligning with the GNSS');
+  }
+  session = msg.session;
+}
+
+// --- pose: the backend's world has an arbitrary heading. "Recenter" turns the world so the
+// camera faces -Z right now.
 const rawQuat = new THREE.Quaternion();
-const rawPos = new THREE.Vector3();
 const yawOffset = new THREE.Quaternion();
-const posOffset = new THREE.Vector3();
 let havePose = false;
 
 function recenter() {
   const yaw = new THREE.Euler().setFromQuaternion(rawQuat, 'YXZ').y;
   yawOffset.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -yaw);
-  posOffset.copy(rawPos);
-  world.clearTrail();
   applyPose();
 }
 
 function applyPose() {
   camera.quaternion.multiplyQuaternions(yawOffset, rawQuat);
-  camera.position.copy(rawPos).sub(posOffset).applyQuaternion(yawOffset);
-  world.addTrail(camera.position);
+  root.quaternion.copy(yawOffset);
+}
+
+// The test grid and the survey cubes stand `camera height` below the camera.
+function applyFloor() {
+  world.applyHeight();
+  geo.setGround(-p.height);
 }
 
 // Apply the pose that belongs to the frame being drawn, so video and 3D stay in sync.
@@ -52,7 +82,6 @@ const background = new VideoBackground(document.getElementById('video'), (header
   stats.imuDt = header.imu_dt ?? 0;
   if (header.pose && header.tracking !== 'lost') {
     rawQuat.fromArray(header.pose.q);
-    rawPos.fromArray(header.pose.p);
     if (!havePose) {
       havePose = true;
       recenter();
@@ -75,11 +104,26 @@ layout();
 
 // --- debug GUI ---
 const p = world.params;
-const gui = new GUI({ title: 'ext-ar' });
-gui.add(p, 'mode', ['world', 'calibration']).onChange(world.applyMode);
+const gui = new GUI({ title: 'settings', container: document.getElementById('gui') });
+gui.add(p, 'mode', ['world', 'calibration']).name('view').onChange(world.applyMode);
 gui.add({ recenter }, 'recenter').name('recenter (R)');
-gui.add(p, 'height', 0, 3, 0.01).name('camera height (m)').onChange(world.applyHeight);
-gui.add(p, 'showTrail').name('trajectory').onChange(world.applyMode);
+gui.add(p, 'height', 0, 3, 0.01).name('camera height (m)').onChange(applyFloor);
+gui.add(p, 'showTest').name('test objects').onChange(world.applyMode);
+
+// GNSS: survey points as cubes. Heading offset and antenna position go to the backend's alignment.
+const g = { show: true, headingOffset: 0, antennaX: 0, antennaY: 0, antennaZ: 0 };
+const sendGeo = (extra = {}) => ws?.send(JSON.stringify({
+  type: 'geo_config', heading_offset: g.headingOffset, lever: [g.antennaX, g.antennaY, g.antennaZ], ...extra,
+}));
+const geoFolder = gui.addFolder('survey points (GNSS)');
+geoFolder.add(g, 'show').name('show cubes').onChange((v) => { geo.cubes.visible = v; });
+geoFolder.add(geo.line, 'visible').name('show guide line');
+geoFolder.add(g, 'headingOffset', -180, 180, 0.1).name('heading offset (°)').onFinishChange(() => sendGeo());
+geoFolder.add(g, 'antennaX', -1, 1, 0.01).name('antenna right (m)').onFinishChange(() => sendGeo());
+geoFolder.add(g, 'antennaY', -1, 1, 0.01).name('antenna up (m)').onFinishChange(() => sendGeo());
+geoFolder.add(g, 'antennaZ', -1, 1, 0.01).name('antenna back (m)').onFinishChange(() => sendGeo());
+geoFolder.add({ reset: () => sendGeo({ reset: true }) }, 'reset').name('reset alignment');
+
 const cal = gui.addFolder('calibration board').close();
 cal.add(p, 'distance', 0.1, 3, 0.005).name('distance (m)').onChange(world.placeBoard);
 cal.add(p, 'offsetX', -1, 1, 0.005).name('offset x (m)').onChange(world.placeBoard);
@@ -90,14 +134,23 @@ cal.add(p, 'square', 0.005, 0.2, 0.001).name('square (m)').onChange(world.rebuil
 cal.add(p, 'opacity', 0, 1, 0.05).onChange(world.rebuildBoard);
 cal.add(p, 'showCube').name('cube');
 window.addEventListener('keydown', (e) => { if (e.key === 'r' || e.key === 'R') recenter(); });
+applyFloor();
 
 // --- network ---
 function connect() {
-  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (ev) => {
     if (typeof ev.data === 'string') {
       const msg = JSON.parse(ev.data);
+      if (msg.type === 'hello') onHello(msg);
+      if (msg.type === 'geo_points') geo.setPoints(msg.points);
+      if (msg.type === 'geo_line') geo.setLine(msg.points);
+      if (msg.type === 'gnss') {
+        gnss = msg;
+        gnssAt = performance.now();
+        geo.update(msg.align);
+      }
       if (msg.type === 'intrinsics') {
         intrinsics = msg;
         applyIntrinsics(camera, intrinsics);
@@ -112,6 +165,8 @@ function connect() {
   };
   ws.onclose = () => {
     hud.textContent = 'disconnected, retrying…';
+    showGuide(gDist, 'idle', 'disconnected', 'retrying…');
+    showGuide(gAngle, 'idle', '–');
     setTimeout(connect, 1000);
   };
 }
@@ -121,8 +176,46 @@ connect();
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   world.update(clock.getDelta());
+  updateGuidance();
   if (intrinsics) renderer.render(world.scene, camera);
 });
+
+// --- guidance: distance from the centre of the view to the guide line, and heading error ---
+function showGuide(el, cls, text, sub = '') {
+  const html = sub ? `${text}<small>${sub}</small>` : text;
+  if (el.className !== cls) el.className = cls;
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+
+function updateGuidance() {
+  if (ws?.readyState !== WebSocket.OPEN) return;
+  if (!geo.linePts.length) {
+    showGuide(gDist, 'idle', 'no guide line', 'backend/lines.json');
+    showGuide(gAngle, 'idle', '–');
+    return;
+  }
+  const gd = geo.guide(camera);
+  if (!gd) {
+    const why = !gnss || performance.now() - gnssAt > 5000 ? 'no data from the receiver'
+      : gnss.pos_ok ? 'waiting for the dual-antenna heading' : 'waiting for a position fix';
+    showGuide(gDist, 'idle', 'aligning…', why);
+    showGuide(gAngle, 'idle', '–');
+    return;
+  }
+  const ft = gd.dist / FT;
+  const dBand = band(ft);
+  const arrow = gd.side === 'left' ? '←' : '→';
+  const where = gd.hit ? '' : 'aim the centre at the ground · from the camera';
+  if (dBand === 'green') showGuide(gDist, 'green', `on the line · ${ft.toFixed(1)} ft`, where);
+  else showGuide(gDist, dBand, `${arrow} ${ft.toFixed(1)} ft ${gd.side}`,
+    where || (dBand === 'red' ? 'far from the line' : dBand === 'orange' ? 'off the line' : 'close'));
+
+  const deg = Math.abs(gd.angle);
+  const aBand = band(deg);
+  geo.setLineColor(aBand);
+  if (aBand === 'green') showGuide(gAngle, 'green', `aligned · ${deg.toFixed(1)}°`, `segment ${gd.segment + 1}`);
+  else showGuide(gAngle, aBand, `${gd.angle > 0 ? '↶ turn left' : 'turn right ↷'} ${deg.toFixed(1)}°`, `segment ${gd.segment + 1}`);
+}
 
 setInterval(() => {
   stats.fps = stats.frames;
@@ -132,12 +225,29 @@ setInterval(() => {
   const e = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
   const deg = THREE.MathUtils.radToDeg;
   hud.textContent =
+    (performance.now() < noticeUntil ? `⚠ ${notice}\n` : '') +
     `fps      ${stats.fps}\n` +
     `latency  ${stats.latency.toFixed(0)} ms\n` +
     `dropped  ${stats.dropped}\n` +
-    `tracking ${stats.tracking} (pose Δt ${(stats.imuDt * 1000).toFixed(1)} ms)\n` +
-    `position ${camera.position.toArray().map((v) => v.toFixed(2).padStart(6)).join(' ')} m\n` +
+    `tracking ${stats.tracking} (IMU Δt ${(stats.imuDt * 1000).toFixed(1)} ms)\n` +
+    gnssHud() +
     `yaw/pitch/roll ${deg(e.y).toFixed(1)}° ${deg(e.x).toFixed(1)}° ${deg(e.z).toFixed(1)}°\n` +
     (k ? `K        fx=${k.fx.toFixed(1)} fy=${k.fy.toFixed(1)} cx=${k.cx.toFixed(1)} cy=${k.cy.toFixed(1)}\n` +
          `FOV      ${fov.h.toFixed(1)}° x ${fov.v.toFixed(1)}°` : '');
 }, 1000);
+
+function gnssHud() {
+  if (!gnss || performance.now() - gnssAt > 5000) return 'gnss     no data from the receiver bridge\n';
+  let s = `gnss     ${gnss.fix}`;
+  if (gnss.pos_ok) {
+    s += ` · N ${gnss.n.toFixed(3)} E ${gnss.e.toFixed(3)} h ${gnss.height.toFixed(2)} m`;
+    if (gnss.hAcc != null) s += ` ±${Number(gnss.hAcc).toFixed(3)}`;
+  }
+  if (gnss.att_ok) s += ` · hdg ${gnss.heading.toFixed(1)}° pitch ${gnss.pitch.toFixed(1)}°`;
+  s += ` · ${(gnss.latency * 1000).toFixed(0)} ms late\n`;
+  const a = gnss.align;
+  s += a
+    ? `geo      aligned · yaw ${THREE.MathUtils.radToDeg(a.yaw).toFixed(1)}°\n`
+    : `geo      ${gnss.pos_ok ? 'aligning: waiting for the dual-antenna heading' : 'waiting for a position fix'}\n`;
+  return s;
+}

@@ -1,10 +1,9 @@
-"""depthai pipeline: undistorted color video, IMU orientation and BasaltVIO 6-DoF poses.
+"""depthai pipeline: undistorted color video and IMU orientation.
 
-Every video frame is paired with the camera pose at its capture time:
-  - "ok":          interpolated between the two VIO poses around the frame (6-DoF)
-  - "limited":     VIO is late or stale; nearest VIO pose
-  - "orientation": 3-DoF mode (--imu); orientation from the IMU's game rotation vector
-  - "lost":        nothing available (e.g. VIO still starting)
+Every video frame is paired with the IMU's game rotation vector nearest its capture time:
+  - "orientation": orientation from the IMU (position comes from the GNSS, see geo.py)
+  - "limited":     the nearest IMU sample is further than MAX_POSE_AGE from the frame
+  - "lost":        no IMU sample yet
 """
 import bisect
 import threading
@@ -16,15 +15,12 @@ from typing import Callable
 import depthai as dai
 import numpy as np
 
-from .tracking import PoseTracker, slerp
+from .tracking import PoseTracker
 
 WIDTH, HEIGHT, FPS = 1280, 720, 30
 JPEG_QUALITY = 80
-IMU_RATE = 200         # Hz
-STEREO_SIZE, STEREO_FPS = (640, 400), 60
+IMU_RATE = 200         # Hz, game rotation vector
 MAX_POSE_AGE = 0.03    # s; nearest sample further than this from the frame -> "limited"
-MAX_FRAME_WAIT = 0.08  # s; how long a frame may wait for the VIO pose after it
-VIO_TIMEOUT = 1.0      # s; no VIO pose for this long -> fall back to IMU orientation
 
 
 @dataclass
@@ -35,7 +31,7 @@ class Frame:
     jpeg: bytes
     pose: dict   # {"p": [x, y, z], "q": [x, y, z, w]} in the Three.js world
     tracking: str
-    imu_dt: float  # frame ts - pose sample ts (s); 0 when interpolated
+    imu_dt: float  # frame ts - IMU sample ts (s)
 
 
 @dataclass
@@ -61,9 +57,6 @@ class TimedBuffer:
         self.ts.append(ts)
         self.val.append(value)
 
-    def latest_ts(self) -> float | None:
-        return self.ts[-1] if self.ts else None
-
     def nearest(self, ts: float):
         if not self.ts:
             return None, None
@@ -73,21 +66,12 @@ class TimedBuffer:
             i -= 1
         return ts_list[i], self.val[i]
 
-    def around(self, ts: float):
-        """The samples just before and at/after ts, or None if ts is outside the buffer."""
-        ts_list = list(self.ts)
-        i = bisect.bisect_left(ts_list, ts)
-        if i == 0 or i == len(ts_list):
-            return None
-        return (ts_list[i - 1], self.val[i - 1]), (ts_list[i], self.val[i])
-
 
 class CameraPipeline:
     """Runs the device in a background thread and calls `on_frame` for every encoded frame."""
 
-    def __init__(self, on_frame: Callable[[Frame], None], use_vio: bool = True):
+    def __init__(self, on_frame: Callable[[Frame], None]):
         self.on_frame = on_frame
-        self.use_vio = use_vio
         self.intrinsics: Intrinsics | None = None
         self._stop = threading.Event()
         self._ready = threading.Event()
@@ -119,42 +103,19 @@ class CameraPipeline:
                 enc.setQuality(JPEG_QUALITY)
                 q_video = enc.out.createOutputQueue(maxSize=8, blocking=False)
 
-                # 3-DoF mode: game rotation vector (fused on the BNO086). VIO mode: accel/gyro only —
-                # with them enabled the BNO086 stops updating the rotation vector.
+                # Game rotation vector, fused on the BNO086 (gyro + accel, no magnetometer).
                 imu = p.create(dai.node.IMU)
-                if not self.use_vio:
-                    imu.enableIMUSensor(dai.IMUSensor.GAME_ROTATION_VECTOR, IMU_RATE)
+                c = dai.IMUSensorConfig()
+                c.sensorId = dai.IMUSensor.GAME_ROTATION_VECTOR
+                c.reportRate = IMU_RATE
+                imu.enableIMUSensor([c])
                 imu.setBatchReportThreshold(1)
                 imu.setMaxBatchReports(20)
-                q_imu = None if self.use_vio else imu.out.createOutputQueue(maxSize=50, blocking=False)
-
-                q_vio = q_pass = None
-                if self.use_vio:
-                    # CALIBRATED, not RAW (as in Luxonis' example): on this OAK-D the raw axes are
-                    # rotated 90° about z from the axes the factory IMU extrinsics refer to, which
-                    # makes Basalt's IMU and cameras disagree.
-                    imu.enableIMUSensor(
-                        [dai.IMUSensor.ACCELEROMETER_CALIBRATED, dai.IMUSensor.GYROSCOPE_CALIBRATED], IMU_RATE
-                    )
-                    left = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_B)
-                    right = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_C)
-                    vio = p.create(dai.node.BasaltVIO)
-                    left.requestOutput(STEREO_SIZE, fps=STEREO_FPS).link(vio.left)
-                    right.requestOutput(STEREO_SIZE, fps=STEREO_FPS).link(vio.right)
-                    imu.out.link(vio.imu)
-                    # Transforms carry no timestamp; the passthrough (the left frame the pose was
-                    # computed from) does, and they come out one-to-one, so pair them in order.
-                    q_vio = vio.transform.createOutputQueue(maxSize=50, blocking=False)
-                    q_pass = vio.passthrough.createOutputQueue(maxSize=50, blocking=False)
+                q_imu = imu.out.createOutputQueue(maxSize=50, blocking=False)
 
                 calib = p.getDefaultDevice().readCalibration()
-                tracker = PoseTracker(
-                    np.array(calib.getImuToCameraExtrinsics(dai.CameraBoardSocket.CAM_A, True)),
-                    np.array(calib.getCameraExtrinsics(dai.CameraBoardSocket.CAM_A, dai.CameraBoardSocket.CAM_B)),
-                )
-                rv_buf, vio_buf = TimedBuffer(), TimedBuffer(200)
-                vio_pending, pass_ts = deque(), deque()
-                frames: deque = deque()  # (arrival time, encoded frame)
+                tracker = PoseTracker(np.array(calib.getImuToCameraExtrinsics(dai.CameraBoardSocket.CAM_A, True)))
+                rv_buf = TimedBuffer()
 
                 p.start()
                 # Take intrinsics from the frame itself: it accounts for the ISP crop/scale
@@ -166,37 +127,14 @@ class CameraPipeline:
 
                 while p.isRunning() and not self._stop.is_set():
                     busy = False
-                    while q_imu is not None and (m := q_imu.tryGet()) is not None:
+                    while (m := q_imu.tryGet()) is not None:
                         busy = True
                         for pk in m.packets:
                             rv = pk.rotationVector
                             rv_buf.add(rv.getTimestamp().total_seconds(), (rv.i, rv.j, rv.k, rv.real))
-                    if q_vio is not None:
-                        while (m := q_vio.tryGet()) is not None:
-                            busy = True
-                            vio_pending.append(m)
-                        while (f := q_pass.tryGet()) is not None:
-                            busy = True
-                            pass_ts.append(f.getTimestamp().total_seconds())
-                        while vio_pending and pass_ts:
-                            m, ts = vio_pending.popleft(), pass_ts.popleft()
-                            t, r = m.getTranslation(), m.getQuaternion()
-                            vio_buf.add(ts, (np.array([t.x, t.y, t.z]), np.array([r.qx, r.qy, r.qz, r.qw])))
                     while (msg := q_video.tryGet()) is not None:
                         busy = True
-                        frames.append((time.monotonic(), msg))
-
-                    # Emit frames once the VIO pose after them has arrived (or they waited too long).
-                    while frames:
-                        arrived, msg = frames[0]
-                        ts = msg.getTimestamp().total_seconds()
-                        latest = vio_buf.latest_ts()
-                        vio_live = latest is not None and ts - latest < VIO_TIMEOUT
-                        if vio_live and latest < ts and time.monotonic() - arrived < MAX_FRAME_WAIT:
-                            break
-                        frames.popleft()
-                        self._emit(msg, ts, tracker, rv_buf, vio_buf, vio_live)
-
+                        self._emit(msg, tracker, rv_buf)
                     if not busy:
                         time.sleep(0.001)
         except BaseException as e:  # surface startup errors to start()
@@ -204,28 +142,15 @@ class CameraPipeline:
             self._ready.set()
             raise
 
-    def _emit(self, msg, ts, tracker, rv_buf, vio_buf, vio_live) -> None:
+    def _emit(self, msg, tracker, rv_buf) -> None:
+        ts = msg.getTimestamp().total_seconds()
         pose, tracking, dt = {"p": [0, 0, 0], "q": [0, 0, 0, 1]}, "lost", 0.0
-        pair = vio_buf.around(ts) if vio_live else None
-        if pair:
-            (t0, (p0, q0)), (t1, (p1, q1)) = pair
-            u = (ts - t0) / (t1 - t0)
-            pos, quat = tracker.camera_pose_vio(p0 + u * (p1 - p0), slerp(q0, q1, u))
-            pose, tracking = {"p": pos, "q": quat}, "ok"
-        elif vio_live:
-            t_v, (p_v, q_v) = vio_buf.nearest(ts)
-            pos, quat = tracker.camera_pose_vio(p_v, q_v)
-            dt = ts - t_v
-            pose, tracking = {"p": pos, "q": quat}, "limited"
-        else:
-            t_r, rv = rv_buf.nearest(ts)
-            if rv is not None:
-                dt = ts - t_r
-                pose = {"p": [0, 0, 0], "q": tracker.camera_quat(rv)}
-                tracking = "orientation" if abs(dt) <= MAX_POSE_AGE else "limited"
-
-        ts_td = msg.getTimestamp()
-        age = (dai.Clock.now() - ts_td).total_seconds()
+        t_r, rv = rv_buf.nearest(ts)
+        if rv is not None:
+            dt = ts - t_r
+            pose["q"] = tracker.camera_quat(rv)
+            tracking = "orientation" if abs(dt) <= MAX_POSE_AGE else "limited"
+        age = (dai.Clock.now() - msg.getTimestamp()).total_seconds()
         self.on_frame(Frame(
             seq=msg.getSequenceNum(),
             ts=ts,

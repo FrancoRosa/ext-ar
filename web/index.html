@@ -8,7 +8,26 @@
     html, body { margin: 0; height: 100%; background: #000; color: #eee; font: 13px/1.4 monospace; overflow: hidden; }
     #stage { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); }
     #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-    #hud { position: fixed; top: 8px; left: 8px; padding: 6px 8px; background: #0008; border-radius: 4px; white-space: pre; pointer-events: none; }
+    /* guidance: always visible, the priority */
+    #guidance { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; z-index: 2;
+                font: 600 22px/1.2 system-ui, sans-serif; pointer-events: none; max-width: calc(100vw - 32px); flex-wrap: wrap; justify-content: center; }
+    #guidance > div { padding: 8px 16px; border-radius: 10px; background: #000c; border: 3px solid #888; text-align: center; white-space: nowrap; }
+    #guidance small { display: block; font: 500 13px/1.2 system-ui, sans-serif; opacity: .8; }
+    #guidance .green { border-color: #22dd55; color: #5f5; }
+    #guidance .yellow { border-color: #ffdd22; color: #fe4; }
+    #guidance .orange { border-color: #ff8c1a; color: #fa4; }
+    #guidance .red { border-color: #ff2222; color: #f66; }
+    #guidance .idle { border-color: #888; color: #ccc; }
+    #crosshair { position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; transform: translate(-50%, -50%); pointer-events: none; }
+    #crosshair::before, #crosshair::after { content: ''; position: absolute; background: #fff; box-shadow: 0 0 2px #000; }
+    #crosshair::before { left: 17px; top: 0; width: 2px; height: 36px; }
+    #crosshair::after { top: 17px; left: 0; height: 2px; width: 36px; }
+    /* receiver info and settings, folded away */
+    #panel { position: fixed; top: 8px; left: 8px; z-index: 3; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto;
+             background: #000b; border-radius: 6px; }
+    #panel summary { cursor: pointer; padding: 6px 10px; font: 600 13px system-ui, sans-serif; user-select: none; }
+    #hud { padding: 0 10px 8px; white-space: pre; }
+    #gui .lil-gui.root { width: 100%; --width: 100%; }
   </style>
   <script type="importmap">
     {
@@ -23,8 +42,17 @@
   <div id="stage">
     <canvas id="video"></canvas>
     <canvas id="gl"></canvas>
+    <div id="crosshair"></div>
   </div>
-  <div id="hud">connecting…</div>
+  <div id="guidance">
+    <div id="g-dist" class="idle">connecting…</div>
+    <div id="g-angle" class="idle">–</div>
+  </div>
+  <details id="panel">
+    <summary>receiver &amp; settings</summary>
+    <div id="hud">connecting…</div>
+    <div id="gui"></div>
+  </details>
   <script type="module" src="main.js"></script>
 </body>
 </html>
