@@ -111,6 +111,28 @@ Then open:
 - the React demo (`cd client && npm install && npm run dev`, or
   `VITE_EXT_AR_URL=http://host:10000 npm run dev` when the backend is on another machine).
 
+### Installing on another machine
+
+`tools/bundle.sh` packs the last commit's backend files and a wheel of every dependency (the
+versions `.venv` runs) into `dist/ext-ar-<commit>-py<version>-<platform>.tar.gz`, so the other
+machine needs Python but no internet:
+
+```bash
+tools/bundle.sh                                                  # same Python and CPU as this machine
+tools/bundle.sh --python 3.12 --platform manylinux_2_28_aarch64  # e.g. a 64-bit ARM board
+tools/bundle.sh --with-calibration                               # also ship this rig's calibration.json
+
+# on the other machine
+tar xzf ext-ar-*.tar.gz && cd ext-ar-*/
+./deploy/install.sh --service      # .venv from the bundled wheels; --service: a systemd unit too
+.venv/bin/python -m backend.main
+```
+
+The backend runs from the bundle's folder (it finds `status/`, `web/`, `settings.json` and
+`calibration.json` next to `backend/`), so it's not installed as a package. `install.sh` prints
+the one-time steps that need sudo: the OAK-D's udev rule, the serial port group, and enabling the
+service.
+
 ### Calibration
 
 ![Calibration: camera offset X/Y/Z from the main GNSS antenna, camera height H, heading offset θ](backend/assets/calibration.svg)
