@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { ExtArClient, arUrl, type ExtArSnapshot } from './client'
 import { ArRenderer, type ArStats, type Guidance } from './renderer'
+import type { GuideOptions } from './overlay'
 
 /**
  * Connects to the backend's /ar stream while mounted.
@@ -27,6 +28,8 @@ export interface ArViewProps {
   showLines?: boolean
   onGuidance?: (g: Guidance) => void
   onStats?: (s: ArStats) => void
+  /** what the line guidance measures; read when the view is created */
+  guide?: GuideOptions
   /** access to the renderer (recenter, the Three.js scene to add your own content) */
   onReady?: (r: ArRenderer | null) => void
   className?: string
@@ -37,7 +40,7 @@ export interface ArViewProps {
 
 /** The camera video with the layers drawn on it. Fills its parent; letterboxed to the video's aspect. */
 export function ArView({ client, cameraHeight = 1.0, showPoints = true, showLines = true, onGuidance, onStats,
-  onReady, className, style, children }: ArViewProps) {
+  onReady, guide, className, style, children }: ArViewProps) {
   const ref = useRef<HTMLDivElement>(null)
   const renderer = useRef<ArRenderer | null>(null)
   // callbacks through refs, so a new function on every render doesn't rebuild the renderer
@@ -47,6 +50,7 @@ export function ArView({ client, cameraHeight = 1.0, showPoints = true, showLine
   useEffect(() => {
     const r = new ArRenderer(ref.current!, client, {
       cameraHeight,
+      guide,
       onGuidance: (g) => cbs.current.onGuidance?.(g),
       onStats: (s) => cbs.current.onStats?.(s),
     })

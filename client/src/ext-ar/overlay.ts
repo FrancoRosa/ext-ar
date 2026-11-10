@@ -20,12 +20,24 @@ export interface LineGuidance {
   dist: number
   /** where the line is, seen from the camera */
   side: 'left' | 'right'
-  /** deg, heading error against the nearest segment; > 0: turn left */
+  /** deg, heading error against the nearest segment (file order, or either way with `bothWays`); > 0: turn left */
   angle: number
   lineId: string | number
   segment: number
   /** false: the centre doesn't meet the ground, the distance is from the point under the camera */
   hit: boolean
+}
+
+/**
+ * What the line guidance measures. `from`: 'view' (default), where the centre of the view meets
+ * the ground; 'camera', the point on the ground under the camera. `lines`: only the lines this
+ * accepts (default: all). `bothWays`: the heading error is against the segment's nearer direction,
+ * so a line can be followed from either end (within ±90°); default: its file order (±180°).
+ */
+export interface GuideOptions {
+  from?: 'view' | 'camera'
+  lines?: (id: string | number) => boolean
+  bothWays?: boolean
 }
 
 export interface PointGuidance {
@@ -180,7 +192,7 @@ export class GeoOverlay {
   }
 
   /** Where the camera is relative to the layers, or nulls without an alignment. */
-  guide(camera: THREE.Camera): { line: LineGuidance | null; point: PointGuidance | null } {
+  guide(camera: THREE.Camera, opts: GuideOptions = {}): { line: LineGuidance | null; point: PointGuidance | null } {
     if (!this.align) return { line: null, point: null }
     this.group.updateWorldMatrix(true, false)
     const toLocal = this.group.matrixWorld.clone().invert()
@@ -189,7 +201,7 @@ export class GeoOverlay {
     const dir = camera.getWorldDirection(new THREE.Vector3()).applyQuaternion(rot)
     const groundY = this.groundY - this.group.position.y
     let px = cam.x, pz = cam.z, hit = false
-    if (dir.y < -1e-3) {
+    if (opts.from !== 'camera' && dir.y < -1e-3) {
       const s = (groundY - cam.y) / dir.y
       if (s < MAX_HIT) [px, pz, hit] = [cam.x + s * dir.x, cam.z + s * dir.z, true]
     }
@@ -209,6 +221,7 @@ export class GeoOverlay {
     let line: LineGuidance | null = null
     let best = { d2: Infinity, id: 0 as string | number, i: 0, cx: 0, cz: 0, ux: 0, uz: 0 }
     for (const { id, pts } of this.linePts) {
+      if (opts.lines && !opts.lines(id)) continue
       for (let i = 0; i < pts.length - 1; i++) {
         const a = pts[i], b = pts[i + 1]
         const ux = b.x - a.x, uz = b.z - a.z
@@ -224,7 +237,9 @@ export class GeoOverlay {
       const sn = Math.hypot(best.ux, best.uz)
       // camera right on the ground is (-hz, hx)
       const side = (best.cx - px) * -hz + (best.cz - pz) * hx >= 0 ? 'right' : 'left'
-      line = { dist: Math.sqrt(best.d2), side, angle: turn(best.ux / sn, best.uz / sn), lineId: best.id, segment: best.i, hit }
+      let angle = turn(best.ux / sn, best.uz / sn)
+      if (opts.bothWays && Math.abs(angle) > 90) angle -= Math.sign(angle) * 180 // follow it B -> A
+      line = { dist: Math.sqrt(best.d2), side, angle, lineId: best.id, segment: best.i, hit }
     }
 
     let point: PointGuidance | null = null

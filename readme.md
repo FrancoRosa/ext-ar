@@ -192,8 +192,13 @@ function ArPage() {
 `snapshot` has the connection, camera status, intrinsics, the last `gnss` message (source,
 fix, lat/lon, alignment), `state` (source, sim position), `calibration` and `layers`. `onGuidance` reports
 about 10 times a second the distance and heading error to the nearest line, the nearest point,
-or why the layers aren't placed yet. `client/src/App.tsx` is a complete example with the
-simulation controls and a layers editor.
+or why the layers aren't placed yet. By default the line distance is measured from where the
+centre of the view meets the ground; `guide={{ from: 'camera' }}` measures it from the point on the
+ground under the camera instead (unchanged when the camera tilts), and `lines: (id) => ...` limits
+it to some lines (e.g. a guide line, not a keepout outline). The heading error is against the
+segment's direction in file order (±180°); `bothWays: true` takes whichever direction is nearer
+(±90°), for a line that can be followed from either end. `client/src/App.tsx` is a complete
+example with the simulation controls and a layers editor.
 
 ## Workflow
 

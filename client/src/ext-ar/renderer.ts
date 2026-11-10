@@ -5,7 +5,7 @@
 
 import * as THREE from 'three'
 import type { ExtArClient, ExtArSnapshot } from './client'
-import { GeoOverlay, type LineGuidance, type PointGuidance } from './overlay'
+import { GeoOverlay, type GuideOptions, type LineGuidance, type PointGuidance } from './overlay'
 import type { FrameHeader, Intrinsics } from './protocol'
 
 export interface Guidance {
@@ -35,6 +35,8 @@ export interface ArRendererOptions {
   onGuidance?: (g: Guidance) => void
   /** once a second */
   onStats?: (s: ArStats) => void
+  /** what the line guidance measures (default: from the centre of the view, to any line) */
+  guide?: GuideOptions
 }
 
 /** OpenCV-style pinhole intrinsics (pixels, y down) -> Three.js projection matrix. */
@@ -252,7 +254,7 @@ export class ArRenderer {
             : 'waiting for the heading'
       return { status: 'aligning', reason, ...none }
     }
-    return { status: 'ok', reason: '', ...this.overlay.guide(this.camera) }
+    return { status: 'ok', reason: '', ...this.overlay.guide(this.camera, this.opts.guide) }
   }
 
   private emitStats(): void {
