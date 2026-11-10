@@ -39,7 +39,8 @@ function showNotice(text, seconds = 6) {
   noticeUntil = performance.now() + seconds * 1000;
 }
 
-function onHello(msg) {
+// `session` (camera message) changes whenever the backend's IMU world does (camera restarted)
+function onCamera(msg) {
   if (session !== null && msg.session !== session) {
     // New IMU world (arbitrary heading): the old alignment no longer applies.
     geo.update(null);
@@ -107,22 +108,38 @@ const p = world.params;
 const gui = new GUI({ title: 'settings', container: document.getElementById('gui') });
 gui.add(p, 'mode', ['world', 'calibration']).name('view').onChange(world.applyMode);
 gui.add({ recenter }, 'recenter').name('recenter (R)');
-gui.add(p, 'height', 0, 3, 0.01).name('camera height (m)').onChange(applyFloor);
 gui.add(p, 'showTest').name('test objects').onChange(world.applyMode);
 
-// GNSS: survey points as cubes. Heading offset and antenna position go to the backend's alignment.
-const g = { show: true, headingOffset: 0, antennaX: 0, antennaY: 0, antennaZ: 0 };
-const sendGeo = (extra = {}) => ws?.send(JSON.stringify({
-  type: 'geo_config', heading_offset: g.headingOffset, lever: [g.antennaX, g.antennaY, g.antennaZ], ...extra,
+// Calibration (saved by the backend, shared with every client): camera height, camera position
+// relative to the main antenna, heading offset. See /api/calibration/diagram.svg.
+const c = { height: p.height, x: 0, y: 0, z: 0, headingOffset: 0 };
+const sendCalibration = () => ws?.send(JSON.stringify({
+  type: 'calibration', camera_height: c.height, camera_offset: { x: c.x, y: c.y, z: c.z }, heading_offset: c.headingOffset,
 }));
+const calib = gui.addFolder('calibration');
+const calibCtrls = [
+  calib.add(c, 'height', 0, 3, 0.01).name('H camera height (m)')
+    .onChange((v) => { p.height = v; applyFloor(); }).onFinishChange(sendCalibration),
+  calib.add(c, 'x', -2, 2, 0.005).name('X camera right of antenna (m)').onFinishChange(sendCalibration),
+  calib.add(c, 'y', -2, 2, 0.005).name('Y camera ahead of antenna (m)').onFinishChange(sendCalibration),
+  calib.add(c, 'z', -2, 2, 0.005).name('Z camera above antenna (m)').onFinishChange(sendCalibration),
+  calib.add(c, 'headingOffset', -180, 180, 0.1).name('θ heading offset (°)').onFinishChange(sendCalibration),
+];
+calib.add({ diagram: () => window.open('/api/calibration/diagram.svg', '_blank') }, 'diagram').name('show diagram');
+
+function onCalibration(msg) {
+  Object.assign(c, { height: msg.camera_height, ...msg.camera_offset, headingOffset: msg.heading_offset });
+  calibCtrls.forEach((ctrl) => ctrl.updateDisplay());
+  p.height = c.height;
+  applyFloor();
+}
+
+// GNSS: survey points as cubes.
+const g = { show: true };
 const geoFolder = gui.addFolder('survey points (GNSS)');
 geoFolder.add(g, 'show').name('show cubes').onChange((v) => { geo.cubes.visible = v; });
 geoFolder.add(geo.line, 'visible').name('show guide line');
-geoFolder.add(g, 'headingOffset', -180, 180, 0.1).name('heading offset (°)').onFinishChange(() => sendGeo());
-geoFolder.add(g, 'antennaX', -1, 1, 0.01).name('antenna right (m)').onFinishChange(() => sendGeo());
-geoFolder.add(g, 'antennaY', -1, 1, 0.01).name('antenna up (m)').onFinishChange(() => sendGeo());
-geoFolder.add(g, 'antennaZ', -1, 1, 0.01).name('antenna back (m)').onFinishChange(() => sendGeo());
-geoFolder.add({ reset: () => sendGeo({ reset: true }) }, 'reset').name('reset alignment');
+geoFolder.add({ reset: () => ws?.send(JSON.stringify({ type: 'geo_config', reset: true })) }, 'reset').name('reset alignment');
 
 const cal = gui.addFolder('calibration board').close();
 cal.add(p, 'distance', 0.1, 3, 0.005).name('distance (m)').onChange(world.placeBoard);
@@ -138,14 +155,17 @@ applyFloor();
 
 // --- network ---
 function connect() {
-  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws = new WebSocket(`ws://${location.host}/ar`);
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (ev) => {
     if (typeof ev.data === 'string') {
       const msg = JSON.parse(ev.data);
-      if (msg.type === 'hello') onHello(msg);
-      if (msg.type === 'geo_points') geo.setPoints(msg.points);
-      if (msg.type === 'geo_line') geo.setLine(msg.points);
+      if (msg.type === 'camera') onCamera(msg);
+      if (msg.type === 'calibration') onCalibration(msg);
+      if (msg.type === 'layers') {
+        geo.setPoints(msg.points.map((p) => ({ ...p, id: p.label ?? p.id })));
+        geo.setLine(msg.lines[0]?.points ?? []);  // this page guides along the first line only
+      }
       if (msg.type === 'gnss') {
         gnss = msg;
         gnssAt = performance.now();
@@ -190,7 +210,7 @@ function showGuide(el, cls, text, sub = '') {
 function updateGuidance() {
   if (ws?.readyState !== WebSocket.OPEN) return;
   if (!geo.linePts.length) {
-    showGuide(gDist, 'idle', 'no guide line', 'backend/lines.json');
+    showGuide(gDist, 'idle', 'no guide line', 'send layers (PUT /api/layers) or --lines');
     showGuide(gAngle, 'idle', '–');
     return;
   }
@@ -240,7 +260,7 @@ function gnssHud() {
   if (!gnss || performance.now() - gnssAt > 5000) return 'gnss     no data from the receiver bridge\n';
   let s = `gnss     ${gnss.fix}`;
   if (gnss.pos_ok) {
-    s += ` · N ${gnss.n.toFixed(3)} E ${gnss.e.toFixed(3)} h ${gnss.height.toFixed(2)} m`;
+    s += ` · ${gnss.lat.toFixed(8)}, ${gnss.lon.toFixed(8)} h ${gnss.height.toFixed(2)} m`;
     if (gnss.hAcc != null) s += ` ±${Number(gnss.hAcc).toFixed(3)}`;
   }
   if (gnss.att_ok) s += ` · hdg ${gnss.heading.toFixed(1)}° pitch ${gnss.pitch.toFixed(1)}°`;

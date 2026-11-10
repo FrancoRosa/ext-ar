@@ -1,7 +1,7 @@
 [project]
 name = "ext-ar"
 version = "0.1.0"
-description = "Browser AR driven by an external OAK-D camera"
+description = "GNSS + AR backend: OAK-D camera/IMU and a Septentrio receiver"
 requires-python = ">=3.10"
 dependencies = [
     "depthai>=3.11",
@@ -9,6 +9,8 @@ dependencies = [
     "uvicorn[standard]",
     "numpy",
     "websockets",
+    "pyserial",
+    "python-socketio[asyncio_client]",
 ]
 
 [build-system]
@@ -16,4 +18,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["backend"]
+packages = ["backend", "backend.gnss"]
+
+[tool.setuptools.package-data]
+backend = ["assets/*.jpg", "assets/*.svg"]

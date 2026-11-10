@@ -1,0 +1,7 @@
+{
+  "receiver": "mosaic",
+  "ntrip": "wss://rtkflow.site/iowa",
+  "camera": "oak",
+  "port": 10000,
+  "debug_port": 8080
+}

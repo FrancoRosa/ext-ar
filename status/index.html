@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ext-ar status</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+<style>
+  /* the look of mosaic_hc05/indexws.html */
+  :root {
+    --bg: #0a0d0a;
+    --panel: #0f140f;
+    --border: #1e2a1e;
+    --fg: #c9f7c9;
+    --dim: #5f8a5f;
+    --ok: #39ff88;
+    --warn: #ffcc66;
+    --err: #ff5f5f;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 13px;
+  }
+  body { display: flex; flex-direction: column; min-height: 100vh; padding: 10px; gap: 8px; }
+  a { color: var(--fg); }
+  .titlebar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 10px 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 4px;
+  }
+  .title { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; }
+  .links { display: flex; flex-wrap: wrap; gap: 14px; }
+  .statusbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 18px; padding: 8px 12px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 4px;
+  }
+  .stat { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+  .label { color: var(--dim); text-transform: uppercase; font-size: 11px; letter-spacing: 1px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; display: inline-block; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
+  .dot.err { background: var(--err); box-shadow: 0 0 6px var(--err); }
+  .panels { display: flex; gap: 8px; min-height: 0; }
+  .panels.top { height: 330px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 4px;
+    display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  }
+  .panel h2 {
+    margin: 0; padding: 6px 10px; font-size: 11px; letter-spacing: 1px; color: var(--dim);
+    border-bottom: 1px solid var(--border); text-transform: uppercase; font-weight: 500;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .panel .body { padding: 10px 12px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+  .devices { flex: 0 0 240px; }
+  .devices ul { list-style: none; margin: 0; padding: 8px 10px; overflow: auto; }
+  .devices li { padding: 3px 0; word-break: break-all; }
+  .readout { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 12px; min-height: 0; overflow: auto; }
+  .clock { font-size: 18px; font-weight: 700; letter-spacing: 2px; color: var(--ok); }
+  .fields { white-space: nowrap; overflow-x: auto; }
+  .fields .p { margin: 0; padding: 0; }
+  .fields .k { color: var(--dim); }
+  .fields .v { color: var(--fg); margin-right: 18px; }
+  .rxstatus { flex: 0 0 340px; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; }
+  .v.ok { color: var(--ok); }
+  .v.warn { color: var(--warn); }
+  .v.err { color: var(--err); }
+  .agc { border-collapse: collapse; width: 100%; }
+  .agc th { color: var(--dim); font-weight: 400; font-size: 11px; text-align: left; text-transform: uppercase; }
+  .agc td, .agc th { padding: 2px 8px 2px 0; }
+  .agc td.num, .agc th.num { text-align: right; }
+
+  .camera { flex: 0 0 380px; }
+  .snapshot { position: relative; background: #000; border: 1px solid var(--border); aspect-ratio: 16 / 9; display: grid; place-items: center; }
+  .snapshot img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .snapshot .none { position: absolute; color: var(--dim); }
+  .ar { flex: 1; }
+  .calibration { flex: 1; }
+  .cal-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(300px, 1fr); gap: 14px; align-items: start; }
+  .cal-grid img { width: 100%; border-radius: 6px; display: block; }
+  .field { display: grid; grid-template-columns: 1fr 110px 34px; gap: 4px 8px; align-items: center; padding: 6px 0; border-bottom: 1px dashed var(--border); }
+  .field .name { color: var(--fg); }
+  .field .key { color: var(--dim); font-size: 11px; }
+  .field .hint { grid-column: 1 / -1; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .field .unit { color: var(--dim); }
+  input[type=number] {
+    width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 3px;
+    padding: 4px 6px; font: inherit; text-align: right;
+  }
+  input[type=number]:focus { outline: 1px solid var(--ok); }
+  input.dirty { border-color: var(--warn); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button {
+    background: var(--bg); color: var(--fg); border: 1px solid var(--dim); border-radius: 3px; padding: 5px 12px;
+    font: inherit; cursor: pointer; text-transform: uppercase; letter-spacing: 1px; font-size: 11px;
+  }
+  button:hover { border-color: var(--ok); color: var(--ok); }
+  .msg { font-size: 12px; }
+  .msg.ok { color: var(--ok); } .msg.err { color: var(--err); }
+  @media (max-width: 1100px) {
+    .panels, .panels.top { flex-direction: column; height: auto; }
+    .devices, .rxstatus, .camera, .ar { flex: 0 0 auto; }
+    .devices ul { max-height: 160px; }
+    .cal-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+  <div class="titlebar">
+    <div class="title"><span class="dot" id="dotSocket"></span>ext-ar service</div>
+    <div class="links">
+      <a id="debugLink" href="#">ar debug page</a>
+      <a href="/api/status">/api/status</a>
+      <a href="/api/calibration">/api/calibration</a>
+      <a href="/api/calibration/schema">schema</a>
+    </div>
+    <div class="stat"><span class="label">uptime</span><span id="uptime">00:00:00</span></div>
+  </div>
+  <div class="statusbar">
+    <div class="stat"><span class="dot" id="dotGps"></span><span class="label">serial</span><span id="gpsStatus">-</span></div>
+    <div class="stat"><span class="label">kbps</span><span id="serialKbps">0</span></div>
+    <div class="stat"><span class="label">port</span><span id="portPath">-</span></div>
+  </div>
+  <div class="statusbar">
+    <div class="stat"><span class="dot" id="dotNtrip"></span><span class="label">ntrip</span><span id="ntripStatus">-</span></div>
+    <div class="stat"><span class="label">kbps</span><span id="ntripKbps">0</span></div>
+    <div class="stat"><span class="label">url</span><span id="ntripUrl">-</span></div>
+  </div>
+  <div class="statusbar">
+    <div class="stat"><span class="dot" id="dotCam"></span><span class="label">camera</span><span id="camStatus">-</span></div>
+    <div class="stat"><span class="label">fps</span><span id="camFps">0</span></div>
+    <div class="stat"><span class="label">tracking</span><span id="camTracking">-</span></div>
+    <div class="stat"><span class="dot" id="dotAlign"></span><span class="label">ar</span><span id="arStatus">-</span></div>
+  </div>
+
+  <div class="panels top">
+    <div class="panel devices">
+      <h2>usb / serial devices</h2>
+      <ul id="deviceList"><li class="label">scanning...</li></ul>
+    </div>
+    <div class="panel rxstatus">
+      <h2><span class="dot" id="dotRx"></span>receiver status</h2>
+      <div class="body">
+        <div class="kv">
+          <span class="label">antenna</span><span class="v" id="rxAntenna">-</span>
+          <span class="label">rx error</span><span class="v" id="rxError">-</span>
+          <span class="label">ext error</span><span class="v" id="rxExtError">-</span>
+          <span class="label">cpu</span><span class="v" id="rxCpu">-</span>
+          <span class="label">temp</span><span class="v" id="rxTemp">-</span>
+          <span class="label">rx uptime</span><span class="v" id="rxUptime">-</span>
+          <span class="label">rx state</span><span class="v" id="rxState">-</span>
+          <span class="label">last update</span><span class="v" id="rxAge">-</span>
+        </div>
+        <table class="agc">
+          <thead><tr><th>ant</th><th>frontend</th><th class="num">gain dB</th><th class="num">var</th><th class="num">blank %</th></tr></thead>
+          <tbody id="agcRows"><tr><td colspan="5" class="label">waiting for ReceiverStatus...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel" style="flex:1">
+      <h2>parsed gps data</h2>
+      <div class="readout">
+        <div class="clock" id="clock">--:--:--</div>
+        <div class="fields" id="fields">-</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panels">
+    <div class="panel camera">
+      <h2><span class="dot" id="dotCam2"></span>camera</h2>
+      <div class="body">
+        <div class="snapshot"><img id="snap" alt="" /><span class="none" id="snapNone">no frame</span></div>
+        <div class="kv">
+          <span class="label">kind</span><span class="v" id="camKind">-</span>
+          <span class="label">status</span><span class="v" id="camState">-</span>
+          <span class="label">fps</span><span class="v" id="camFps2">-</span>
+          <span class="label">last frame</span><span class="v" id="camAge">-</span>
+          <span class="label">latency</span><span class="v" id="camLatency">-</span>
+          <span class="label">tracking</span><span class="v" id="camTrack">-</span>
+          <span class="label">imu Δt</span><span class="v" id="camImu">-</span>
+          <span class="label">frame</span><span class="v" id="camFrame">-</span>
+          <span class="label">intrinsics</span><span class="v" id="camK">-</span>
+          <span class="label">fov</span><span class="v" id="camFov">-</span>
+          <span class="label">restarts</span><span class="v" id="camRestarts">-</span>
+          <span class="label">session</span><span class="v" id="camSession">-</span>
+        </div>
+      </div>
+    </div>
+    <div class="panel ar">
+      <h2><span class="dot" id="dotAr"></span>ar / georeference</h2>
+      <div class="body">
+        <div class="kv">
+          <span class="label">source</span><span class="v" id="arSource">-</span>
+          <span class="label">fix</span><span class="v" id="arFix">-</span>
+          <span class="label">position</span><span class="v" id="arPos">-</span>
+          <span class="label">height</span><span class="v" id="arH">-</span>
+          <span class="label">accuracy</span><span class="v" id="arAcc">-</span>
+          <span class="label">heading</span><span class="v" id="arHdg">-</span>
+          <span class="label">fix latency</span><span class="v" id="arLat">-</span>
+          <span class="label">alignment</span><span class="v" id="arAlign">-</span>
+          <span class="label">layers</span><span class="v" id="arLayers">-</span>
+          <span class="label">clients</span><span class="v" id="arClients">-</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panels">
+    <div class="panel calibration">
+      <h2>calibration</h2>
+      <div class="body">
+        <div class="cal-grid">
+          <a href="/api/calibration/diagram.svg" target="_blank"><img src="/api/calibration/diagram.svg" alt="Calibration diagram: camera offset X/Y/Z from the main GNSS antenna, camera height H above the ground, heading offset θ" /></a>
+          <div>
+            <div id="calFields"><span class="label">loading schema...</span></div>
+            <div class="actions" style="margin-top:10px">
+              <button id="calSave">save</button>
+              <button id="calReload">revert</button>
+              <span class="msg" id="calMsg"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/wire.js"></script>
+  <script>
+    const el = (id) => document.getElementById(id);
+    // minimal stand-in for the socket.io client: native WebSocket, binary
+    // frames decoded with js/wire.js, same socket.on(type, fn) interface
+    const socket = (() => {
+      const handlers = {};
+      let decode = null;
+      const fire = (type, message) =>
+        (handlers[type] || []).forEach((fn) => {
+          try {
+            fn(message);
+          } catch (e) {
+            console.error(e);
+          }
+        });
+      const connect = () => {
+        const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+        ws.binaryType = "arraybuffer";
+        ws.onopen = () => fire("connect");
+        ws.onclose = () => {
+          decode = null;
+          fire("disconnect");
+          setTimeout(connect, 1000);
+        };
+        ws.onmessage = ({ data }) => {
+          if (typeof data === "string") {
+            const [type, message] = JSON.parse(data);
+            if (type === "meta") decode = Wire.createDecoder(message);
+            fire(type, message);
+            return;
+          }
+          const msg = decode && decode(data);
+          if (msg) fire(msg[0], msg[1]);
+        };
+      };
+      connect();
+      return { on: (type, fn) => (handlers[type] ||= []).push(fn) };
+    })();
+
+    let bootTime = null;
+    let uptimeTimer = null;
+
+    const pad = (n) => String(n).padStart(2, "0");
+
+    function fmtUptime(ms) {
+      let s = Math.floor(ms / 1000);
+      const h = pad(Math.floor(s / 3600));
+      s %= 3600;
+      const m = pad(Math.floor(s / 60));
+      s %= 60;
+      return `${h}:${m}:${pad(s)}`;
+    }
+
+    function setDot(id, cls) {
+      el(id).className = "dot" + (cls ? " " + cls : "");
+    }
+
+    function setVal(id, text, cls) {
+      el(id).textContent = text;
+      el(id).className = "v" + (cls ? " " + cls : "");
+    }
+
+    // --- GNSS stream (same as indexws.html) ---
+    socket.on("connect", () => setDot("dotSocket", "ok"));
+    socket.on("disconnect", () => setDot("dotSocket", "err"));
+
+    socket.on("boot", ({ startTime }) => {
+      bootTime = startTime;
+      if (uptimeTimer) clearInterval(uptimeTimer);
+      uptimeTimer = setInterval(() => {
+        el("uptime").textContent = fmtUptime(Date.now() - bootTime);
+      }, 1000);
+      el("uptime").textContent = fmtUptime(Date.now() - bootTime);
+    });
+
+    socket.on("ntrip", ({ status, url }) => {
+      el("ntripStatus").textContent = status;
+      el("ntripUrl").textContent = url;
+      setDot("dotNtrip", status === "connected" ? "ok" : status === "connecting" ? "warn" : "err");
+    });
+
+    socket.on("stats", ({ ntripKbps, serialKbps }) => {
+      el("ntripKbps").textContent = ntripKbps.toFixed(1);
+      el("serialKbps").textContent = serialKbps.toFixed(1);
+    });
+
+    socket.on("gps", ({ device, status, path }) => {
+      el("gpsStatus").textContent = `${status} (dev ${device})`;
+      setDot("dotGps", status === "connected" ? "ok" : status === "connecting" ? "warn" : "err");
+      if (path) el("portPath").textContent = path;
+    });
+
+    socket.on("ports", ({ ports }) => {
+      const list = el("deviceList");
+      list.innerHTML = "";
+      if (!ports || ports.length === 0) {
+        list.innerHTML = '<li class="label">no devices found</li>';
+        return;
+      }
+      ports.forEach((p) => {
+        const li = document.createElement("li");
+        li.textContent = p.path + (p.manufacturer ? " — " + p.manufacturer : "");
+        list.appendChild(li);
+      });
+    });
+
+    let lastStatus = null;
+
+    // ReceiverStatus is expected every second; flag the panel if it stops
+    setInterval(() => {
+      if (!lastStatus) return;
+      const age = (Date.now() - lastStatus) / 1000;
+      setVal("rxAge", `${age.toFixed(0)}s ago`, age > 3 ? "err" : "");
+      if (age > 3) setDot("dotRx", "err");
+    }, 1000);
+
+    socket.on("status", (s) => {
+      lastStatus = Date.now();
+      const antennaText = {
+        ok: "ok (current sensed)",
+        open: "OPEN / not detected",
+        short: "SHORT / overcurrent",
+      }[s.antenna];
+      setVal("rxAntenna", antennaText, s.antenna === "ok" ? "ok" : "err");
+      setVal("rxError", s.rxErrors.length ? s.rxErrors.join(" ") : "none", s.rxError ? "err" : "ok");
+      setVal("rxExtError", s.extErrors.length ? s.extErrors.join(" ") : "none", s.extError ? "warn" : "ok");
+      setVal("rxCpu", s.cpuLoad === null ? "-" : `${s.cpuLoad}%`, s.cpuLoad > 80 ? "warn" : "");
+      setVal("rxTemp", s.temperature === null ? "-" : `${s.temperature} °C`);
+      setVal("rxUptime", fmtUptime(s.upTime * 1000));
+      setVal("rxState", s.rxStates.join(" ") || "-");
+      setVal("rxAge", "0s ago");
+      setDot("dotRx", s.antenna !== "ok" || s.rxError ? "err" : s.extError ? "warn" : "ok");
+
+      const rows = el("agcRows");
+      rows.innerHTML = "";
+      s.agc.forEach((a) => {
+        const tr = document.createElement("tr");
+        [a.antenna, a.frontend, a.gain === null ? "unlocked" : a.gain, a.sampleVar ?? "-", a.blanking].forEach((v, i) => {
+          const td = document.createElement("td");
+          td.textContent = v;
+          if (i >= 2) td.className = "num";
+          if (i === 2 && a.gain === null) td.style.color = "var(--err)";
+          tr.appendChild(td);
+        });
+        rows.appendChild(tr);
+      });
+    });
+
+    socket.on("data", (payload) => {
+      const now = new Date();
+      el("clock").textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      const fields = Object.entries(payload)
+        .filter(([k]) => k !== "device")
+        .map(
+          ([k, v]) =>
+            `<p class="p">
+               <span class="k">${k}</span>=<span class="v">${typeof v === "number" ? v.toFixed(6) : v}</span>
+            </p>`
+        )
+        .join("");
+      el("fields").innerHTML = `<span class="k">dev</span>=<span class="v">${payload.device}</span>${fields}`;
+    });
+
+    // --- camera and AR: /api/status, once a second ---
+    const fmt = (v, digits, unit = "") => (v === null || v === undefined ? "-" : `${Number(v).toFixed(digits)}${unit}`);
+    const deg = (r) => (r * 180) / Math.PI;
+    let snapBusy = false;
+
+    function refreshSnapshot(cam) {
+      const live = cam.status === "ok" && cam.frame_age !== null && cam.frame_age < 2;
+      el("snapNone").style.display = live ? "none" : "";
+      el("snapNone").textContent = cam.kind === "off" ? "camera off" : cam.status === "ok" ? "no recent frame" : cam.status;
+      if (!live || snapBusy) return;
+      snapBusy = true;
+      const img = new Image();
+      img.onload = () => { el("snap").src = img.src; snapBusy = false; };
+      img.onerror = () => { snapBusy = false; };
+      img.src = `/api/camera/frame.jpg?t=${Date.now()}`;
+    }
+
+    function showCamera(cam) {
+      const live = cam.status === "ok" && cam.frame_age !== null && cam.frame_age < 2;
+      const cls = cam.kind === "off" ? "" : live ? "ok" : cam.status === "starting" || cam.status === "ok" ? "warn" : "err";
+      setDot("dotCam", cls);
+      setDot("dotCam2", cls);
+      el("camStatus").textContent = `${cam.kind} ${cam.status}`;
+      el("camFps").textContent = cam.fps;
+      el("camTracking").textContent = cam.tracking ?? "-";
+      setVal("camKind", cam.kind);
+      setVal("camState", cam.status, cls);
+      setVal("camFps2", String(cam.fps), cam.fps > 0 && cam.fps < 20 ? "warn" : "");
+      setVal("camAge", cam.frame_age === null ? "never" : `${fmt(cam.frame_age, 1)} s ago`, live ? "" : "err");
+      setVal("camLatency", fmt(cam.latency && cam.latency * 1000, 0, " ms"));
+      setVal("camTrack", cam.tracking ?? "-", cam.tracking === "orientation" ? "ok" : cam.tracking ? "warn" : "");
+      setVal("camImu", fmt(cam.imu_dt && cam.imu_dt * 1000, 1, " ms"));
+      setVal("camFrame", cam.seq === null ? "-" : `#${cam.seq} · ${fmt(cam.jpeg_bytes / 1024, 0, " KiB")}`);
+      const k = cam.intrinsics;
+      setVal("camK", k ? `${k.width}×${k.height} fx ${k.fx.toFixed(1)} fy ${k.fy.toFixed(1)} cx ${k.cx.toFixed(1)} cy ${k.cy.toFixed(1)}` : "-");
+      setVal("camFov", k ? `${deg(2 * Math.atan(k.width / 2 / k.fx)).toFixed(1)}° × ${deg(2 * Math.atan(k.height / 2 / k.fy)).toFixed(1)}°` : "-");
+      setVal("camRestarts", String(cam.restarts), cam.restarts ? "warn" : "");
+      setVal("camSession", cam.session);
+      refreshSnapshot(cam);
+    }
+
+    function showAr(st) {
+      const g = st.gnss;
+      const fresh = g && Date.now() / 1000 - g.wall < 5;
+      setVal("arSource", st.source);
+      setVal("arFix", g ? g.fix : "no data", !fresh ? "err" : g.pos_ok ? "ok" : "warn");
+      setVal("arPos", g && g.pos_ok ? `${g.lat.toFixed(8)}, ${g.lon.toFixed(8)}` : "-");
+      setVal("arH", g && g.pos_ok ? `${g.height.toFixed(3)} m` : "-");
+      setVal("arAcc", g && g.hAcc !== null ? `h ±${fmt(g.hAcc, 3)} v ±${fmt(g.vAcc, 3)} m` : "-");
+      setVal("arHdg", g && g.att_ok ? `${g.heading.toFixed(2)}° · pitch ${g.pitch.toFixed(2)}°` : "no heading", g && g.att_ok ? "" : "warn");
+      setVal("arLat", g ? fmt(g.latency * 1000, 0, " ms") : "-");
+      const a = g && g.align;
+      setVal("arAlign", a ? `aligned · yaw ${deg(a.yaw).toFixed(2)}°` : "not aligned", a ? "ok" : "warn");
+      setVal("arLayers", `${st.layers.points} points · ${st.layers.lines} lines`);
+      setVal("arClients", `${st.ar_clients} ar · ${st.gnss_clients} gnss`);
+      const cls = !fresh ? "err" : a ? "ok" : "warn";
+      setDot("dotAr", cls);
+      setDot("dotAlign", cls);
+      el("arStatus").textContent = !g ? `${st.source} · no data` : `${st.source} · ${g.fix} · ${a ? "aligned" : "not aligned"}`;
+    }
+
+    async function poll() {
+      try {
+        const res = await fetch("/api/status", { cache: "no-store" });
+        const st = await res.json();
+        el("debugLink").href = st.debug_port ? `${location.protocol}//${location.hostname}:${st.debug_port}/` : "#";
+        el("debugLink").textContent = st.debug_port ? `ar debug page :${st.debug_port}` : "ar debug page: off";
+        showCamera(st.camera);
+        showAr(st);
+        showCalibration(st.calibration);
+      } catch (e) {
+        setDot("dotCam", "err");
+        setDot("dotAr", "err");
+      }
+    }
+    setInterval(poll, 1000);
+
+    // --- calibration: the form is built from the JSON schema, saved with PUT /api/calibration ---
+    const inputs = {};  // "camera_offset.x" -> <input>
+    let calValues = null;
+
+    const get = (obj, path) => path.split(".").reduce((o, k) => o?.[k], obj);
+
+    function addField(path, spec) {
+      const row = document.createElement("label");
+      row.className = "field";
+      row.innerHTML = `<span><span class="name"></span><br><span class="key"></span></span>
+        <input type="number" step="0.001" /><span class="unit"></span><span class="hint"></span>`;
+      row.querySelector(".name").textContent = spec.title;
+      row.querySelector(".key").textContent = path;
+      row.querySelector(".unit").textContent = spec.unit || "";
+      row.querySelector(".hint").textContent = spec.description;
+      const input = row.querySelector("input");
+      if (spec.minimum !== undefined) input.min = spec.minimum;
+      if (spec.maximum !== undefined) input.max = spec.maximum;
+      input.addEventListener("input", () => input.classList.toggle("dirty", +input.value !== get(calValues, path)));
+      inputs[path] = input;
+      el("calFields").appendChild(row);
+    }
+
+    async function loadSchema() {
+      const schema = await (await fetch("/api/calibration/schema")).json();
+      el("calFields").innerHTML = "";
+      for (const [key, spec] of Object.entries(schema.properties)) {
+        if (spec.type === "object") {
+          for (const [sub, s] of Object.entries(spec.properties)) addField(`${key}.${sub}`, { ...s, title: `${s.title}` });
+        } else addField(key, spec);
+      }
+      const values = await (await fetch("/api/calibration", { cache: "no-store" })).json();
+      showCalibration(values, true);
+    }
+
+    // values from the server; inputs being edited are left alone unless `force`
+    function showCalibration(values, force = false) {
+      calValues = values;
+      for (const [path, input] of Object.entries(inputs)) {
+        if (!force && (input.classList.contains("dirty") || document.activeElement === input)) continue;
+        input.value = get(values, path);
+        input.classList.remove("dirty");
+      }
+    }
+
+    async function saveCalibration() {
+      const body = {};
+      for (const [path, input] of Object.entries(inputs)) {
+        const [a, b] = path.split(".");
+        const v = Number(input.value);
+        if (b) (body[a] ||= {})[b] = v;
+        else body[a] = v;
+      }
+      const res = await fetch("/api/calibration", {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        el("calMsg").className = "msg err";
+        el("calMsg").textContent = out.detail || res.statusText;
+        return;
+      }
+      showCalibration(out, true);
+      el("calMsg").className = "msg ok";
+      el("calMsg").textContent = `saved ${new Date().toLocaleTimeString()}`;
+    }
+
+    el("calSave").addEventListener("click", saveCalibration);
+    el("calReload").addEventListener("click", async () => {
+      showCalibration(await (await fetch("/api/calibration", { cache: "no-store" })).json(), true);
+      el("calMsg").textContent = "";
+    });
+    loadSchema().catch((e) => { el("calFields").textContent = `schema: ${e.message}`; });
+    poll();
+  </script>
+</body>
+</html>

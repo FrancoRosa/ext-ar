@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 540" width="920" height="540" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">
+  <title>ext-ar rig calibration</title>
+  <style>
+    .bg { fill: #fafaf7; }
+    .ink { stroke: #2b2b2b; fill: none; }
+    .fill-ink { fill: #2b2b2b; }
+    .soft { stroke: #8a8a85; fill: none; }
+    .ant { fill: #15803d; } .ant-s { stroke: #15803d; fill: none; }
+    .cam { fill: #2563eb; } .cam-s { stroke: #2563eb; fill: none; }
+    .dim { stroke: #c2410c; fill: none; } .fill-dim { fill: #c2410c; }
+    .body { fill: #e7e7e2; stroke: #2b2b2b; }
+    text { fill: #2b2b2b; }
+    .muted { fill: #6b6b66; }
+    .head { font-weight: 700; letter-spacing: 1.5px; font-size: 12px; fill: #6b6b66; }
+    .lbl { font-weight: 700; font-size: 16px; fill: #c2410c; }
+    .key { font-weight: 700; fill: #c2410c; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #121612; }
+      .ink { stroke: #d6e2d6; } .fill-ink { fill: #d6e2d6; }
+      .soft { stroke: #6f806f; }
+      .ant { fill: #4ade80; } .ant-s { stroke: #4ade80; }
+      .cam { fill: #6ea8ff; } .cam-s { stroke: #6ea8ff; }
+      .dim { stroke: #ffb066; } .fill-dim { fill: #ffb066; }
+      .body { fill: #233023; stroke: #d6e2d6; }
+      text { fill: #d6e2d6; }
+      .muted, .head { fill: #8fa68f; }
+      .lbl, .key { fill: #ffb066; }
+    }
+  </style>
+  <defs>
+    <marker id="ad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" class="fill-dim"/>
+    </marker>
+    <marker id="ai" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" class="fill-ink"/>
+    </marker>
+    <marker id="ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" class="cam"/>
+    </marker>
+    <pattern id="hatch" width="10" height="10" patternUnits="userSpaceOnUse">
+      <path d="M0 10 L10 0" class="soft" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect class="bg" width="920" height="540" rx="10"/>
+  <line x1="460" y1="20" x2="460" y2="410" class="soft" stroke-dasharray="2 4"/>
+
+  <!-- ============ SIDE VIEW ============ -->
+  <text x="24" y="22" class="head">SIDE VIEW · seen from the camera's right</text>
+
+  <!-- ground -->
+  <rect x="24" y="380" width="420" height="14" fill="url(#hatch)"/>
+  <line x1="24" y1="380" x2="444" y2="380" class="ink" stroke-width="2"/>
+  <text x="440" y="404" text-anchor="end" class="muted">ground</text>
+
+  <!-- pole, arm -->
+  <rect x="146" y="95" width="8" height="285" class="body"/>
+  <line x1="154" y1="200" x2="250" y2="200" class="ink" stroke-width="4"/>
+
+  <!-- antenna -->
+  <path d="M112 88 Q150 52 188 88 Z" class="body"/>
+  <rect x="140" y="88" width="20" height="7" class="body"/>
+  <circle cx="150" cy="95" r="4.5" class="ant"/>
+  <text x="24" y="62" class="ant">main GNSS</text><text x="24" y="78" class="ant">antenna</text>
+  <text x="196" y="80" class="muted">● ARP (reference point)</text>
+
+  <!-- camera -->
+  <rect x="250" y="172" width="48" height="36" rx="4" class="body"/>
+  <rect x="298" y="180" width="10" height="20" class="body"/>
+  <circle cx="303" cy="190" r="4.5" class="cam"/>
+  <line x1="314" y1="190" x2="372" y2="190" class="cam-s" stroke-width="2" marker-end="url(#ac)"/>
+  <text x="250" y="232" class="cam">RGB camera</text>
+  <text x="250" y="248" class="muted">lens centre ●</text>
+  <text x="316" y="182" class="cam" font-size="12">view</text>
+
+  <!-- Y: forward -->
+  <line x1="150" y1="64" x2="150" y2="42" class="soft" stroke-dasharray="3 3"/>
+  <line x1="303" y1="172" x2="303" y2="92" class="soft" stroke-dasharray="3 3"/>
+  <line x1="303" y1="68" x2="303" y2="42" class="soft" stroke-dasharray="3 3"/>
+  <line x1="152" y1="50" x2="301" y2="50" class="dim" stroke-width="1.6" marker-start="url(#ad)" marker-end="url(#ad)"/>
+  <text x="226" y="45" text-anchor="middle" class="lbl">Y</text>
+
+  <!-- Z: height difference -->
+  <line x1="142" y1="95" x2="54" y2="95" class="soft" stroke-dasharray="3 3"/>
+  <line x1="246" y1="190" x2="54" y2="190" class="soft" stroke-dasharray="3 3"/>
+  <line x1="62" y1="97" x2="62" y2="188" class="dim" stroke-width="1.6" marker-start="url(#ad)" marker-end="url(#ad)"/>
+  <text x="52" y="148" text-anchor="end" class="lbl">Z</text>
+
+  <!-- H: camera height -->
+  <line x1="376" y1="190" x2="428" y2="190" class="soft" stroke-dasharray="3 3"/>
+  <line x1="420" y1="192" x2="420" y2="378" class="dim" stroke-width="1.6" marker-start="url(#ad)" marker-end="url(#ad)"/>
+  <text x="428" y="290" class="lbl">H</text>
+
+  <!-- axes -->
+  <g transform="translate(60 330)">
+    <line x1="0" y1="0" x2="40" y2="0" class="ink" stroke-width="1.5" marker-end="url(#ai)"/>
+    <line x1="0" y1="0" x2="0" y2="-40" class="ink" stroke-width="1.5" marker-end="url(#ai)"/>
+    <circle r="6" class="ink" stroke-width="1.5"/><circle r="1.8" class="fill-ink"/>
+    <text x="46" y="4" class="code">+y forward</text>
+    <text x="6" y="-44" class="code">+z up</text>
+    <text x="-10" y="24" class="code">⊙ +x right (toward you)</text>
+  </g>
+
+  <!-- ============ TOP VIEW ============ -->
+  <text x="484" y="22" class="head">TOP VIEW · seen from above</text>
+
+  <!-- forward reference through the main antenna, and the baseline -->
+  <line x1="600" y1="284" x2="600" y2="120" class="soft" stroke-dasharray="3 3"/>
+  <line x1="604" y1="285" x2="636" y2="164" class="ant-s" stroke-width="2" stroke-dasharray="7 4" marker-end="url(#ai)"/>
+  <path d="M623.2 213 A90 90 0 0 0 600 210" class="dim" stroke-width="1.6" marker-end="url(#ad)"/>
+  <text x="604" y="200" class="lbl">θ</text>
+
+  <!-- antennas -->
+  <circle cx="600" cy="300" r="15" class="body"/><circle cx="600" cy="300" r="4.5" class="ant"/>
+  <text x="586" y="304" text-anchor="end" class="ant">main</text>
+  <circle cx="640" cy="150" r="13" class="body"/>
+  <text x="660" y="146" class="ant">aux</text>
+  <text x="660" y="162" class="muted" font-size="12">main → aux = receiver heading</text>
+
+  <!-- camera -->
+  <rect x="702" y="245" width="36" height="26" rx="3" class="body"/>
+  <rect x="713" y="236" width="14" height="9" class="body"/>
+  <circle cx="720" cy="245" r="4.5" class="cam"/>
+  <line x1="720" y1="232" x2="720" y2="190" class="cam-s" stroke-width="2" marker-end="url(#ac)"/>
+  <text x="728" y="204" class="cam">view = camera heading</text>
+
+  <!-- X: right -->
+  <line x1="600" y1="318" x2="600" y2="366" class="soft" stroke-dasharray="3 3"/>
+  <line x1="720" y1="275" x2="720" y2="366" class="soft" stroke-dasharray="3 3"/>
+  <line x1="602" y1="358" x2="718" y2="358" class="dim" stroke-width="1.6" marker-start="url(#ad)" marker-end="url(#ad)"/>
+  <text x="660" y="352" text-anchor="middle" class="lbl">X</text>
+
+  <!-- Y: forward -->
+  <line x1="618" y1="300" x2="816" y2="300" class="soft" stroke-dasharray="3 3"/>
+  <line x1="742" y1="245" x2="816" y2="245" class="soft" stroke-dasharray="3 3"/>
+  <line x1="808" y1="298" x2="808" y2="247" class="dim" stroke-width="1.6" marker-start="url(#ad)" marker-end="url(#ad)"/>
+  <text x="816" y="277" class="lbl">Y</text>
+
+  <!-- axes -->
+  <g transform="translate(500 380)">
+    <line x1="0" y1="0" x2="40" y2="0" class="ink" stroke-width="1.5" marker-end="url(#ai)"/>
+    <line x1="0" y1="0" x2="0" y2="-40" class="ink" stroke-width="1.5" marker-end="url(#ai)"/>
+    <circle r="6" class="ink" stroke-width="1.5"/><circle r="1.8" class="fill-ink"/>
+    <text x="46" y="4" class="code">+x right</text>
+    <text x="6" y="-44" class="code">+y forward</text>
+    <text x="14" y="22" class="code">⊙ +z up (toward you)</text>
+  </g>
+
+  <!-- ============ LEGEND ============ -->
+  <line x1="24" y1="420" x2="896" y2="420" class="soft"/>
+  <text x="24" y="446"><tspan class="key">X Y Z</tspan><tspan x="84" class="code">camera_offset.x/.y/.z</tspan><tspan dx="10">camera lens centre minus the main antenna ARP, m. x right, y forward, z up (camera level).</tspan></text>
+  <text x="84" y="464" class="muted">In this drawing: x &gt; 0 (camera right of the antenna), y &gt; 0 (in front), z &lt; 0 (below the antenna).</text>
+  <text x="24" y="490"><tspan class="key">H</tspan><tspan x="84" class="code">camera_height</tspan><tspan dx="10">camera lens centre above the ground, m. Layers are drawn on the ground H below the camera.</tspan></text>
+  <text x="24" y="516"><tspan class="key">θ</tspan><tspan x="84" class="code">heading_offset</tspan><tspan dx="10">camera heading minus receiver heading (main → aux), deg, clockwise +. Here about −15°.</tspan></text>
+</svg>
