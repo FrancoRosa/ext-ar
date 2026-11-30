@@ -16,9 +16,10 @@ from collections import deque
 
 from . import wire
 from .ntrip import NtripClient
-from .receiver import SerialReceiver
+from .receiver import SerialReceiver, list_ports
 
 CACHED = {"ports", "gps", "ntrip", "stats", "data", "status"}  # replayed to a client when it connects
+PORTS_INTERVAL = 3.0  # how often the serial ports are listed
 MAX_QUEUED = 16      # a client this far behind has `data` frames dropped instead of queued
 MAX_BACKLOG = 1024   # past this it is considered dead and disconnected
 FT_PER_M = 3.2808
@@ -78,6 +79,9 @@ class GnssHub:
         self.clients: set[Outbox] = set()
         self.receiver: SerialReceiver | None = None
         self.ntrip: NtripClient | None = None
+        self.ntrip_status: dict = {"status": "off", "url": None}
+        self.ntrip_kbps = 0.0
+        self._ntrip_changed = asyncio.Event()
         self.bridge_url = None
         if receiver in ("mosaic", "antarx"):
             self.receiver = SerialReceiver(receiver, self.emit, on_fix, port=port)
@@ -89,8 +93,39 @@ class GnssHub:
         if ntrip_url and self.receiver:
             self.ntrip = NtripClient(ntrip_url, self.emit, self.receiver.write)
 
+    # --- NTRIP ---
+    def set_ntrip(self, url: str | None) -> None:
+        """Switch the corrections source at runtime (None turns it off)."""
+        if not self.receiver:
+            raise ValueError("NTRIP needs a receiver read by this backend (a bridge has its own NTRIP link)")
+        current = self.ntrip.url if self.ntrip else None
+        if url == current:
+            return
+        self.ntrip = NtripClient(url, self.emit, self.receiver.write) if url else None
+        self._ntrip_changed.set()
+
+    async def _ntrip_loop(self) -> None:
+        """Runs the current NTRIP client and restarts it whenever set_ntrip swaps it."""
+        while True:
+            self._ntrip_changed.clear()
+            client = self.ntrip
+            if not client:
+                self.emit("ntrip", {"status": "off", "url": None})
+                await self._ntrip_changed.wait()
+                continue
+            run = asyncio.create_task(client.run())
+            changed = asyncio.create_task(self._ntrip_changed.wait())
+            try:
+                await asyncio.wait([run, changed], return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for t in (run, changed):
+                    t.cancel()
+                await asyncio.gather(run, changed, return_exceptions=True)
+
     # --- broadcast ---
     def emit(self, kind: str, message) -> None:
+        if kind == "ntrip":
+            self.ntrip_status = message
         self._broadcast(kind, wire.encode(kind, message))
 
     def _broadcast(self, kind: str, frame) -> None:
@@ -119,11 +154,37 @@ class GnssHub:
         if self.receiver:
             coros.append(self.receiver.run())
             coros.append(self._stats())
-        if self.ntrip:
-            coros.append(self.ntrip.run())
+        if self.receiver:
+            coros.append(self._ntrip_loop())
+        if not self.bridge_url:  # a bridge sends its own port list
+            coros.append(self._ports())
         if self.bridge_url:
             coros.append(self._bridge())
         return coros
+
+    async def _ports(self) -> None:
+        """Every serial port on this machine, re-sent when the list (or the port in use) changes.
+        `inUse` marks the port the receiver is reading."""
+        last = None
+        while True:
+            try:
+                ports = await asyncio.to_thread(list_ports)
+            except Exception as e:  # noqa: BLE001 - pyserial missing or udev hiccup
+                print(f"[gnss] cannot list serial ports: {e}", flush=True)
+                ports = []
+            rx = self.receiver
+            in_use = rx.path if rx and rx.serial is not None else None
+            # legacy /dev/ttyS* placeholders (32 of them on a PC) carry no hardware info: hide them
+            ports = [p for p in ports if not (p["path"].startswith("/dev/ttyS") and p.get("vendorId") is None
+                                              and p["path"] != in_use)]
+            if in_use and all(p["path"] != in_use for p in ports):  # e.g. a socket:// URL
+                ports.append({"path": in_use, "manufacturer": None})
+            for p in ports:
+                p["inUse"] = p["path"] == in_use
+            if ports != last:
+                self.emit("ports", {"ports": ports})
+                last = ports
+            await asyncio.sleep(PORTS_INTERVAL)
 
     async def _stats(self) -> None:
         while True:
@@ -133,6 +194,7 @@ class GnssHub:
             if self.ntrip:
                 self.ntrip.bytes = 0
             self.receiver.serial_bytes = 0
+            self.ntrip_kbps = n * 8 / 1000
             self.emit("stats", {"ntripKbps": n * 8 / 1000, "serialKbps": s * 8 / 1000})
 
     async def _bridge(self) -> None:

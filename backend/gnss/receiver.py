@@ -27,7 +27,9 @@ def list_ports() -> list[dict]:
     """Serial ports in the shape of node-serialport's SerialPort.list()."""
     from serial.tools import list_ports as lp
     ports = [{
-        "path": p.device, "manufacturer": p.manufacturer, "serialNumber": p.serial_number,
+        "path": p.device, "manufacturer": p.manufacturer, "product": p.product,
+        "description": p.description if p.description not in (None, "n/a") else None,
+        "serialNumber": p.serial_number,
         "pnpId": None, "locationId": p.location,
         "vendorId": f"{p.vid:04x}" if p.vid is not None else None,
         "productId": f"{p.pid:04x}" if p.pid is not None else None,
@@ -44,14 +46,8 @@ def receiver_paths(kind: str, ports: list[dict]) -> list[str]:
             [p["path"] for p in ports if "rfcomm" in p["path"]])
 
 
-def visible_ports(kind: str, ports: list[dict]) -> list[dict]:
-    """The "ports" list the bridge shows: USB devices (and, for the mosaic, Bluetooth ports)."""
-    usb = [p for p in ports if p.get("manufacturer") is not None]
-    return usb + ([p for p in ports if "rfcomm" in p["path"]] if kind == "mosaic" else [])
-
-
 class SerialReceiver:
-    """emit(type, message): bridge-style events ("ports", "gps", "data", "status").
+    """emit(type, message): bridge-style events ("gps", "data", "status").
     on_fix(fix, recv_wall): every epoch, in SI units (see sbf.py)."""
 
     def __init__(self, kind: str, emit, on_fix, port: str | None = None, device: int = 1):
@@ -89,8 +85,7 @@ class SerialReceiver:
         if self.port_override:
             paths = [self.port_override]
         else:
-            ports = await asyncio.to_thread(list_ports)
-            self.emit("ports", {"ports": visible_ports(self.kind, ports)})
+            ports = await asyncio.to_thread(list_ports)  # the hub broadcasts the list (GnssHub._ports)
             paths = receiver_paths(self.kind, ports)
         if not paths:
             self.emit("gps", {"device": self.device, "status": "not connected"})

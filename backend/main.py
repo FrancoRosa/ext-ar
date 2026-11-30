@@ -17,6 +17,7 @@ Two ports, one process:
     GET /api/status            camera and AR status for the status page (fps, frame age, alignment)
     GET /api/camera/frame.jpg  the latest camera frame
     POST /api/source           {"source": "receiver" | "sim"}
+    GET|PUT /api/ntrip         {"url": "wss://rtkflow.site/iowa" | "off"}: RTCM corrections source
     POST /api/sim              {"lat", "lon", "height"?, "heading"?}: simulated GNSS position
 
 Options:
@@ -171,6 +172,20 @@ class Server:
                 "imu_dt": f.imu_dt if f else None, "latency": now - f.wall if f else None,
                 "jpeg_bytes": len(f.jpeg) if f else None, "intrinsics": self.intrinsics}
 
+    def set_ntrip(self, url) -> dict:
+        """Change the RTCM corrections source and save it to settings.json."""
+        url = normalize_ntrip(url)
+        self.gnss.set_ntrip(url)
+        settings = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
+        settings["ntrip"] = url or "off"
+        SETTINGS.write_text(json.dumps(settings, indent=2) + "\n")
+        return self.ntrip_message()
+
+    def ntrip_message(self) -> dict:
+        g = self.gnss
+        return {**g.ntrip_status, "url": g.ntrip.url if g.ntrip else None, "kbps": g.ntrip_kbps,
+                "available": g.receiver is not None}
+
     def set_calibration(self, patch: dict) -> dict:
         values = self.calibration.update(patch)
         self.georef.configure({"heading_offset": self.calibration.heading_offset,
@@ -226,8 +241,24 @@ class Server:
             g.set_source(msg.get("source"))
         elif kind == "sim":
             g.set_sim(msg)
+        elif kind == "set_ntrip":
+            self.set_ntrip(msg.get("url"))
         else:
             raise ValueError(f"unknown message type {kind!r}")
+
+
+def normalize_ntrip(url) -> str | None:
+    """"rtkflow.site/iowa" -> "wss://rtkflow.site/iowa"; "", "off", None -> None."""
+    from urllib.parse import urlsplit
+    url = (url or "").strip()
+    if url.lower() in ("", "off", "none"):
+        return None
+    if "://" not in url:
+        url = "wss://" + url
+    u = urlsplit(url)
+    if u.scheme not in ("ws", "wss", "http", "https") or not u.netloc:
+        raise ValueError(f"not a corrections URL: {url!r}")
+    return url
 
 
 def encode_frame(f) -> bytes:
@@ -373,6 +404,18 @@ def create_app(server: Server, kind: str) -> FastAPI:
         if f is None:
             raise HTTPException(503, "no camera frame yet")
         return Response(f.jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/ntrip")
+    def get_ntrip():
+        return server.ntrip_message()
+
+    @app.put("/api/ntrip")
+    def put_ntrip(body: dict = Body(...)):
+        """{"url": "wss://rtkflow.site/iowa"} (scheme optional, wss:// assumed); "" or "off" disables."""
+        try:
+            return server.set_ntrip(body.get("url"))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.post("/api/source")
     def post_source(body: dict = Body(...)):
