@@ -19,6 +19,8 @@ from .tracking import PoseTracker
 
 WIDTH, HEIGHT, FPS = 1280, 720, 30
 JPEG_QUALITY = 80
+# Used when the device EEPROM has no IMU extrinsics (typical OAK-D layout; unverified on your unit).
+DEFAULT_IMU_TO_CAMERA = np.array([[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
 IMU_RATE = 200         # Hz, game rotation vector
 MAX_POSE_AGE = 0.03    # s; nearest sample further than this from the frame -> "limited"
 
@@ -114,7 +116,15 @@ class CameraPipeline:
                 q_imu = imu.out.createOutputQueue(maxSize=50, blocking=False)
 
                 calib = p.getDefaultDevice().readCalibration()
-                tracker = PoseTracker(np.array(calib.getImuToCameraExtrinsics(dai.CameraBoardSocket.CAM_A, True)))
+                try:
+                    imu_ext = np.array(calib.getImuToCameraExtrinsics(dai.CameraBoardSocket.CAM_A, True))
+                except RuntimeError as e:
+                    # Some units ship without IMU extrinsics in the EEPROM.
+                    print(f"[pipeline] {e}; using the default OAK-D IMU->camera rotation. "
+                          "Verify with tools/imu_convention.py.")
+                    imu_ext = np.eye(4)
+                    imu_ext[:3, :3] = DEFAULT_IMU_TO_CAMERA
+                tracker = PoseTracker(imu_ext)
                 rv_buf = TimedBuffer()
 
                 p.start()
